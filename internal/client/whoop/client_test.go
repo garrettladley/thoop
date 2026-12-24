@@ -37,3 +37,21 @@ func TestWhoopTransportLeavesRequestUnmodified(t *testing.T) {
 		t.Errorf("caller's headers were modified: %v", req.Header)
 	}
 }
+
+// Run with -race: the TUI replaces the key while requests are in flight.
+func TestSetAPIKeyDuringRequests(t *testing.T) {
+	t.Parallel()
+
+	client := New(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access"}), WithProxyURL("http://example.com"), WithAPIKey("old"))
+	client.transport.base = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = client.User.RevokeAccess(t.Context())
+	}()
+	client.SetAPIKey("new")
+	<-done
+}

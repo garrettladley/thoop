@@ -541,6 +541,17 @@ func TestParseRetryAfter(t *testing.T) {
 			header: "invalid",
 			want:   0,
 		},
+		{
+			name:   "negative seconds",
+			header: "-5",
+			want:   0,
+		},
+		{
+			name:          "seconds overflowing a duration clamped",
+			header:        "9300000000",
+			maxRetryAfter: 30 * time.Second,
+			want:          30 * time.Second,
+		},
 	}
 
 	for _, tt := range tests {

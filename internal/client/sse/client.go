@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/garrettladley/thoop/internal/storage"
@@ -56,8 +57,8 @@ func NewClient(baseURL string, tokenSource oauth2.TokenSource, sessionID string,
 		base:        xhttp.NewTransport(),
 		tokenSource: tokenSource,
 		sessionID:   sessionID,
-		apiKey:      apiKey,
 	}
+	transport.apiKey.Store(&apiKey)
 	return &Client{
 		baseURL:    baseURL,
 		httpClient: &http.Client{Transport: transport},
@@ -82,14 +83,19 @@ func (c *Client) Connect(ctx context.Context, handler NotificationHandler) error
 		default:
 		}
 
-		err := c.connectOnce(ctx, handler)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return fmt.Errorf("context cancelled: %w", ctxErr)
-			}
+		streamed, err := c.connectOnce(ctx, handler)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("context cancelled: %w", ctxErr)
+		}
 
-			// Use Retry-After from server if present, otherwise use exponential backoff
-			waitDuration := backoff
+		// the backoff only grows across consecutive failed attempts
+		if streamed {
+			backoff = initialBackoff
+		}
+
+		// Use Retry-After from server if present, otherwise use exponential backoff
+		waitDuration := backoff
+		if err != nil {
 			var raErr *retryAfterError
 			if errors.As(err, &raErr) && raErr.retryAfter > 0 {
 				waitDuration = raErr.retryAfter
@@ -99,55 +105,54 @@ func (c *Client) Connect(ctx context.Context, handler NotificationHandler) error
 				xslog.Error(err),
 				xslog.Backoff(waitDuration),
 			)
+		}
 
-			timer := time.NewTimer(waitDuration)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return fmt.Errorf("context cancelled: %w", ctx.Err())
-			case <-timer.C:
-			}
+		timer := time.NewTimer(waitDuration)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("context cancelled: %w", ctx.Err())
+		case <-timer.C:
+		}
 
-			// increase backoff for next attempt
-			backoff *= backoffFactor
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
-		} else {
-			// connection closed cleanly, reset backoff
-			backoff = initialBackoff
+		// increase backoff for next attempt
+		backoff *= backoffFactor
+		if backoff > maxBackoff {
+			backoff = maxBackoff
 		}
 	}
 }
 
 // connectOnce establishes a single SSE connection and processes events until disconnection.
-// On each connect, it first polls for any missed unacked notifications before streaming.
-func (c *Client) connectOnce(ctx context.Context, handler NotificationHandler) error {
-	if err := c.catchUp(ctx, handler); err != nil {
-		return fmt.Errorf("catching up: %w", err)
-	}
-
+// Once subscribed it polls for missed unacked notifications before reading the stream,
+// so none can arrive unseen between the poll and the subscription.
+// It reports whether the stream was reached, so the caller can reset its backoff.
+func (c *Client) connectOnce(ctx context.Context, handler NotificationHandler) (streamed bool, err error) {
 	url := c.baseURL + "/api/notifications/stream"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("creating request: %w", err)
+		return false, fmt.Errorf("creating request: %w", err)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("connecting: %w", err)
+		return false, fmt.Errorf("connecting: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		err := fmt.Errorf("unexpected status: %d", resp.StatusCode)
 		if retryAfter := xhttp.ParseRetryAfter(resp, maxRetryAfter); retryAfter > 0 {
-			return &retryAfterError{err: err, retryAfter: retryAfter}
+			return false, &retryAfterError{err: err, retryAfter: retryAfter}
 		}
-		return err
+		return false, err
 	}
 
 	c.logger.DebugContext(ctx, "SSE connection established")
+
+	if err := c.catchUp(ctx, handler); err != nil {
+		return false, fmt.Errorf("catching up: %w", err)
+	}
 
 	var (
 		scanner      = bufio.NewScanner(resp.Body)
@@ -169,15 +174,19 @@ func (c *Client) connectOnce(ctx context.Context, handler NotificationHandler) e
 		if eventType, found := strings.CutPrefix(line, "event:"); found {
 			currentEvent.Type = strings.TrimSpace(eventType)
 		} else if data, found := strings.CutPrefix(line, "data:"); found {
-			currentEvent.Data = []byte(strings.TrimSpace(data))
+			// an event's data lines are joined with newlines
+			if currentEvent.Data != nil {
+				currentEvent.Data = append(currentEvent.Data, '\n')
+			}
+			currentEvent.Data = append(currentEvent.Data, strings.TrimSpace(data)...)
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("reading stream: %w", err)
+		return true, fmt.Errorf("reading stream: %w", err)
 	}
 
-	return nil
+	return true, nil
 }
 
 // catchUp polls for all unacked notifications and delivers them to the handler.
@@ -189,13 +198,17 @@ func (c *Client) catchUp(ctx context.Context, handler NotificationHandler) error
 		pollErr error
 		total   int
 	)
+	// PollAll closes ch before its results are assigned
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		total, pollErr = c.poller.PollAll(ctx, ch)
 	}()
 
 	for n := range ch {
 		handler(n)
 	}
+	<-done
 
 	if pollErr != nil {
 		return pollErr
@@ -241,7 +254,7 @@ type sseTransport struct {
 	base        http.RoundTripper
 	tokenSource oauth2.TokenSource
 	sessionID   string
-	apiKey      string
+	apiKey      atomic.Pointer[string] // replaced by SetAPIKey while requests are in flight
 }
 
 var _ http.RoundTripper = (*sseTransport)(nil)
@@ -260,8 +273,8 @@ func (t *sseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.sessionID != "" {
 		xhttp.SetRequestHeaderSessionID(req, t.sessionID)
 	}
-	if t.apiKey != "" {
-		xhttp.SetRequestHeaderAPIKey(req, t.apiKey)
+	if apiKey := t.apiKey.Load(); apiKey != nil && *apiKey != "" {
+		xhttp.SetRequestHeaderAPIKey(req, *apiKey)
 	}
 
 	resp, err := t.base.RoundTrip(req)
@@ -272,7 +285,7 @@ func (t *sseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (c *Client) SetAPIKey(apiKey string) {
-	c.transport.apiKey = apiKey
+	c.transport.apiKey.Store(&apiKey)
 	c.poller.SetAPIKey(apiKey)
 }
 

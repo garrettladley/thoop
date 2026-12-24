@@ -1,12 +1,13 @@
 package whoop
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 
+	"github.com/garrettladley/thoop/internal/xhttp"
 	go_json "github.com/goccy/go-json"
 )
 
@@ -25,12 +26,19 @@ func (e *APIError) IsRateLimited() bool {
 }
 
 func parseAPIError(resp *http.Response) error {
+	const minRetryAfter = 5 * time.Second
+
+	apiErr := &APIError{
+		StatusCode: resp.StatusCode,
+		Message:    resp.Status,
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		apiErr.RetryAfter = max(xhttp.ParseRetryAfter(resp, 0), minRetryAfter)
+	}
+
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return &APIError{
-			StatusCode: resp.StatusCode,
-			Message:    resp.Status,
-		}
+		return apiErr
 	}
 
 	var errResp struct {
@@ -40,49 +48,18 @@ func parseAPIError(resp *http.Response) error {
 	}
 
 	if err := go_json.Unmarshal(body, &errResp); err != nil {
-		return &APIError{
-			StatusCode: resp.StatusCode,
-			Message:    string(body),
+		if len(body) > 0 {
+			apiErr.Message = string(body)
 		}
+		return apiErr
 	}
 
-	msg := errResp.Message
-	if msg == "" {
-		msg = errResp.Error
+	if msg := cmp.Or(errResp.Message, errResp.Error); msg != "" {
+		apiErr.Message = msg
 	}
-	if msg == "" {
-		msg = resp.Status
-	}
-
-	apiErr := &APIError{
-		StatusCode: resp.StatusCode,
-		Message:    msg,
-	}
-
-	if resp.StatusCode == http.StatusTooManyRequests {
-		if errResp.RetryAfter > 0 {
-			apiErr.RetryAfter = time.Duration(errResp.RetryAfter)
-		} else {
-			apiErr.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
-		}
+	if resp.StatusCode == http.StatusTooManyRequests && errResp.RetryAfter > 0 {
+		apiErr.RetryAfter = time.Duration(errResp.RetryAfter)
 	}
 
 	return apiErr
-}
-
-func parseRetryAfter(value string) time.Duration {
-	const minRetryAfter = 5 * time.Second
-
-	if value == "" {
-		return minRetryAfter
-	}
-	seconds, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		return minRetryAfter
-	}
-	d := time.Duration(seconds) * time.Second
-	if d < minRetryAfter {
-		return minRetryAfter
-	}
-	return d
 }

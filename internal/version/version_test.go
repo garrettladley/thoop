@@ -160,6 +160,30 @@ func TestIsNewer(t *testing.T) {
 			want:    true,
 		},
 		{
+			name:    "current ahead of latest release",
+			current: "0.2.0",
+			latest:  "v0.1.22",
+			want:    false,
+		},
+		{
+			name:    "numeric rather than lexical order",
+			current: "0.1.9",
+			latest:  "0.1.22",
+			want:    true,
+		},
+		{
+			name:    "release supersedes its pre-release",
+			current: "1.0.0-rc.1",
+			latest:  testVersion100,
+			want:    true,
+		},
+		{
+			name:    "pre-release precedes its release",
+			current: testVersion100,
+			latest:  "1.0.0-rc.1",
+			want:    false,
+		},
+		{
 			name:    "snapshot version never outdated",
 			current: testVersion100Snapshot,
 			latest:  testVersion200,

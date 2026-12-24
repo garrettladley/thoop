@@ -2,12 +2,14 @@ package xhttp
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"time"
 )
 
 const (
 	XForwardedFor    = "X-Forwarded-For"
+	FlyClientIP      = "Fly-Client-Ip"
 	XContentTypeOpts = "X-Content-Type-Options"
 	XFrameOpts       = "X-Frame-Options"
 	XXSSProtection   = "X-Xss-Protection"
@@ -42,7 +44,8 @@ func SetHeaderContentTypeTextHTMLCharsetUTF8(w http.ResponseWriter) {
 
 func SetHeaderRetryAfter(w http.ResponseWriter, retryAfter time.Duration) {
 	const retryAfterHeader = "Retry-After"
-	retryAfterSeconds := int(retryAfter.Seconds())
+	// round up so clients don't retry before the limit resets
+	retryAfterSeconds := int(math.Ceil(retryAfter.Seconds()))
 	w.Header().Set(retryAfterHeader, fmt.Sprintf("%d", retryAfterSeconds))
 }
 
