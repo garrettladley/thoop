@@ -2,6 +2,7 @@ package xhttp
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -124,4 +125,15 @@ func buildRequest(t *testing.T, xForwardedFor, remoteAddr string) *http.Request 
 	req.RemoteAddr = remoteAddr
 
 	return req
+}
+
+func TestGetIPPrefersFlyClientIP(t *testing.T) {
+	t.Parallel()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	req.Header.Set(XForwardedFor, "10.0.0.1, "+testForwardedIPv4+", 66.241.1.1")
+	req.Header.Set(FlyClientIP, testForwardedIPv4)
+	if got := GetRequestIP(req); got != testForwardedIPv4 {
+		t.Errorf("GetRequestIP() = %q, want %q", got, testForwardedIPv4)
+	}
 }

@@ -5,6 +5,8 @@
 
 app = 'thoop'
 primary_region = 'iad'
+# longer than the server's 30s graceful shutdown
+kill_timeout = 35
 
 [build]
 

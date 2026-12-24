@@ -63,6 +63,8 @@ func (p *Processor) ProcessWebhook(ctx context.Context, req ProcessRequest) erro
 			xslog.Error(err),
 			xslog.UserID(userID),
 		)
+		// surface the failure so WHOOP redelivers the webhook
+		return fmt.Errorf("adding notification: %w", err)
 	}
 
 	logger.InfoContext(ctx, "processed webhook",

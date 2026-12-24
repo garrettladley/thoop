@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/garrettladley/thoop/internal/service/notification"
@@ -20,10 +21,19 @@ const (
 
 type SSE struct {
 	service notification.Service
+
+	shutdown     chan struct{}
+	shutdownOnce sync.Once
 }
 
 func NewSSE(service notification.Service) *SSE {
-	return &SSE{service: service}
+	return &SSE{service: service, shutdown: make(chan struct{})}
+}
+
+// Shutdown ends all streams. Register it with [http.Server.RegisterOnShutdown],
+// since [http.Server.Shutdown] waits for active connections but does not interrupt them.
+func (h *SSE) Shutdown() {
+	h.shutdownOnce.Do(func() { close(h.shutdown) })
 }
 
 // HandleStream handles GET /api/notifications/stream requests.
@@ -83,8 +93,8 @@ func (h *SSE) HandleStream(w http.ResponseWriter, r *http.Request) {
 	defer heartbeat.Stop()
 
 	for {
-		// check if server is shutting down
-		if ctx.Err() != nil && xcontext.IsShutdownInProgress(ctx) {
+		select {
+		case <-h.shutdown:
 			logger.InfoContext(ctx, "SSE graceful shutdown initiated", xslog.UserID(userID))
 
 			// best effort: send shutdown event to client
@@ -94,9 +104,7 @@ func (h *SSE) HandleStream(w http.ResponseWriter, r *http.Request) {
 			})
 
 			return
-		}
 
-		select {
 		case <-ctx.Done():
 			logger.InfoContext(ctx, "SSE connection closed by client", xslog.UserID(userID))
 			return

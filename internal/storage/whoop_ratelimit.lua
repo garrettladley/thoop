@@ -22,8 +22,9 @@
 --
 -- Returns:
 -- {1, minute_remaining, day_remaining, dynamic_limit, active_count} if allowed
--- {0, "reason", dynamic_limit, active_count} if blocked, where reason is one of:
+-- {0, "reason", dynamic_limit, active_count, wait_ms} if blocked, where reason is one of:
 --   "per-user-minute", "per-user-day", "global-minute", "global-day"
+--   and wait_ms is the time until that limit admits a request again
 
 local user_min_key = KEYS[1]
 local user_day_key = KEYS[2]
@@ -74,21 +75,40 @@ local user_day_count = redis.call('ZCARD', user_day_key)
 local global_min_count = redis.call('ZCARD', global_min_key)
 local global_day_count = redis.call('ZCARD', global_day_key)
 
+-- time until enough of the oldest requests leave the window to get below the limit
+local function wait_ms(key, count, limit, window_ms)
+    local wait = window_ms
+    local oldest = redis.call('ZRANGE', key, count - limit, count - limit, 'WITHSCORES')
+    if oldest[2] then
+        wait = tonumber(oldest[2]) + window_ms - now
+    end
+    -- keys synced from WHOOP's headers can expire before their entries do
+    local key_ttl = redis.call('PTTL', key)
+    if key_ttl >= 0 then
+        wait = math.min(wait, key_ttl)
+    end
+    return wait
+end
+
 -- check all four limits (using dynamic_limit for per-user minute)
 if user_min_count >= dynamic_limit then
-    return { 0, "per-user-minute", dynamic_limit, active_count }
+    return { 0, "per-user-minute", dynamic_limit, active_count,
+        wait_ms(user_min_key, user_min_count, dynamic_limit, min_window_ms) }
 end
 
 if user_day_count >= user_day_limit then
-    return { 0, "per-user-day", dynamic_limit, active_count }
+    return { 0, "per-user-day", dynamic_limit, active_count,
+        wait_ms(user_day_key, user_day_count, user_day_limit, day_window_ms) }
 end
 
 if global_min_count >= global_min_limit then
-    return { 0, "global-minute", dynamic_limit, active_count }
+    return { 0, "global-minute", dynamic_limit, active_count,
+        wait_ms(global_min_key, global_min_count, global_min_limit, min_window_ms) }
 end
 
 if global_day_count >= global_day_limit then
-    return { 0, "global-day", dynamic_limit, active_count }
+    return { 0, "global-day", dynamic_limit, active_count,
+        wait_ms(global_day_key, global_day_count, global_day_limit, day_window_ms) }
 end
 
 -- all limits passed - increment all counters

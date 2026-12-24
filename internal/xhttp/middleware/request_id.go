@@ -21,10 +21,10 @@ var defaultRequestIDMiddleware = &RequestIDMiddleware{
 type RequestIDOption func(*RequestIDMiddleware)
 
 func RequestID(opts ...RequestIDOption) func(http.Handler) http.Handler {
-	middleware := defaultRequestIDMiddleware
+	middleware := *defaultRequestIDMiddleware
 
 	for _, opt := range opts {
-		opt(middleware)
+		opt(&middleware)
 	}
 
 	return func(next http.Handler) http.Handler {

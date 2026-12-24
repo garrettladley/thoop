@@ -238,9 +238,10 @@ func isValidPort(s string) bool {
 	if s == "" {
 		return false
 	}
-	port, err := strconv.Atoi(s)
+	// unlike Atoi, ParseUint rejects a sign, which is not valid in a URL's port
+	port, err := strconv.ParseUint(s, 10, 16)
 	if err != nil {
 		return false
 	}
-	return port >= 1 && port <= 65535
+	return port >= 1
 }
