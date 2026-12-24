@@ -96,13 +96,8 @@ func (lc *LineChart) computeMinMax() {
 		return
 	}
 
-	for _, d := range lc.data {
-		if d.Value > lc.maxValue {
-			lc.maxValue = d.Value
-		}
-		if d.Value < lc.minValue || lc.minValue == 0 {
-			lc.minValue = d.Value
-		}
+	if len(lc.data) > 0 {
+		lc.minValue, lc.maxValue = findDataMinMax(lc.data)
 	}
 
 	if lc.minValue != lc.maxValue {

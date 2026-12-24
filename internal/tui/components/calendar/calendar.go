@@ -14,7 +14,9 @@ import (
 
 type RecoveryData map[string]float64
 
-func BuildRecoveryData(recoveries []whoop.Recovery, cycles []whoop.Cycle) RecoveryData {
+// BuildRecoveryData keys recovery scores by date in loc, the location in which dates
+// are selected. Cycle times are in UTC.
+func BuildRecoveryData(recoveries []whoop.Recovery, cycles []whoop.Cycle, loc *time.Location) RecoveryData {
 	// build cycleID -> start date map
 	cycleStarts := make(map[int64]time.Time, len(cycles))
 	for _, c := range cycles {
@@ -25,9 +27,9 @@ func BuildRecoveryData(recoveries []whoop.Recovery, cycles []whoop.Cycle) Recove
 	for _, r := range recoveries {
 		if r.Score != nil {
 			// use cycle start date if available, fall back to CreatedAt
-			dateKey := r.CreatedAt.Format("2006-01-02")
+			dateKey := r.CreatedAt.In(loc).Format("2006-01-02")
 			if cycleStart, ok := cycleStarts[r.CycleID]; ok {
-				dateKey = cycleStart.Format("2006-01-02")
+				dateKey = cycleStart.In(loc).Format("2006-01-02")
 			}
 			data[dateKey] = r.Score.RecoveryScore
 		}
@@ -83,7 +85,7 @@ func (c Calendar) MoveCursor(days int) Calendar {
 	newCursor := c.cursor.AddDate(0, 0, days)
 
 	// don't allow moving to future dates
-	if newCursor.After(c.today) {
+	if xtime.BeforeDay(c.today, newCursor) {
 		return c
 	}
 
@@ -99,49 +101,39 @@ func (c Calendar) MoveCursor(days int) Calendar {
 
 // PrevMonth moves to the previous month, keeping cursor on same day if possible.
 func (c Calendar) PrevMonth() Calendar {
-	c.month = c.month.AddDate(0, -1, 0)
-
-	// move cursor to same day in new month, or last day of month
-	newCursor := time.Date(c.month.Year(), c.month.Month(), c.cursor.Day(), 0, 0, 0, 0, c.cursor.Location())
-
-	// clamp to last day of month if day doesn't exist
-	lastDay := xtime.LastDayOfMonth(c.month)
-	if newCursor.Day() > lastDay.Day() {
-		newCursor = lastDay
-	}
-
-	c.cursor = newCursor
-	return c
+	return c.withMonth(c.month.Year(), c.month.Month()-1)
 }
 
 // NextMonth moves to the next month if it wouldn't go past current month.
 func (c Calendar) NextMonth() Calendar {
-	nextMonth := c.month.AddDate(0, 1, 0)
+	next := c.withMonth(c.month.Year(), c.month.Month()+1)
 
 	// don't allow navigating past current month
-	if nextMonth.Year() > c.today.Year() ||
-		(nextMonth.Year() == c.today.Year() && nextMonth.Month() > c.today.Month()) {
+	if xtime.BeforeDay(c.today, next.month) {
 		return c
 	}
 
-	c.month = nextMonth
-
-	// move cursor to same day in new month, or last day of month
-	newCursor := time.Date(c.month.Year(), c.month.Month(), c.cursor.Day(), 0, 0, 0, 0, c.cursor.Location())
-
-	// clamp to last day of month if day doesn't exist
-	lastDay := xtime.LastDayOfMonth(c.month)
-	if newCursor.Day() > lastDay.Day() {
-		newCursor = lastDay
-	}
-
 	// don't allow cursor past today
-	if newCursor.After(c.today) {
-		newCursor = c.today
+	if xtime.BeforeDay(c.today, next.cursor) {
+		next.cursor = c.today
 	}
 
-	c.cursor = newCursor
+	return next
+}
+
+// withMonth views the given month, moving the cursor to the same day in it, or its last day.
+func (c Calendar) withMonth(year int, month time.Month) Calendar {
+	// start from the first: shifting a day like the 31st directly can overflow past a shorter month
+	c.month = noon(year, month, 1, c.month.Location())
+	day := min(c.cursor.Day(), xtime.LastDayOfMonth(c.month).Day())
+	c.cursor = noon(c.month.Year(), c.month.Month(), day, c.cursor.Location())
 	return c
+}
+
+// noon returns midday on the given date. Midnight doesn't exist on days when DST
+// skips it, in which case time.Date may return a time on the previous day.
+func noon(year int, month time.Month, day int, loc *time.Location) time.Time {
+	return time.Date(year, month, day, 12, 0, 0, 0, loc)
 }
 
 // JumpToToday moves cursor and month view to today.
@@ -217,7 +209,7 @@ func (c Calendar) Render() string {
 	b.WriteString("\n\n")
 
 	// get first day of month and what weekday it starts on
-	firstOfMonth := time.Date(c.month.Year(), c.month.Month(), 1, 0, 0, 0, 0, c.month.Location())
+	firstOfMonth := noon(c.month.Year(), c.month.Month(), 1, c.month.Location())
 	startWeekday := int(firstOfMonth.Weekday()) // 0 = Sunday
 
 	// get days in current month
@@ -225,7 +217,7 @@ func (c Calendar) Render() string {
 	daysInMonth := lastOfMonth.Day()
 
 	// get days from previous month for padding
-	prevMonth := c.month.AddDate(0, -1, 0)
+	prevMonth := firstOfMonth.AddDate(0, -1, 0)
 	lastOfPrevMonth := xtime.LastDayOfMonth(prevMonth)
 
 	dayNum := 1
@@ -308,12 +300,12 @@ func (c Calendar) renderCell(
 	}
 
 	// current month day
-	currentDate := time.Date(c.month.Year(), c.month.Month(), dayNum, 0, 0, 0, 0, c.month.Location())
+	currentDate := noon(c.month.Year(), c.month.Month(), dayNum, c.month.Location())
 	isCursor := xtime.SameDay(currentDate, c.cursor)
 
 	// determine style for the day number
 	numStyle := futureDayStyle // default to dimmed
-	if currentDate.After(c.today) {
+	if xtime.BeforeDay(c.today, currentDate) {
 		// future dates stay dimmed
 		numStyle = futureDayStyle
 	} else if c.recoveryData != nil {

@@ -110,9 +110,10 @@ func FetchRecoveryCmd(ctx context.Context, cacheSvc cache.CacheService, cycleID 
 }
 
 type WorkoutsMsg struct {
-	Workouts  []whoop.Workout
-	FromCache bool
-	Err       error
+	CycleStart time.Time // start of the cycle the workouts were requested for
+	Workouts   []whoop.Workout
+	FromCache  bool
+	Err        error
 }
 
 // FetchWorkoutsForDateCmd fetches workouts between cycleStart and referenceDate via CacheService.
@@ -124,15 +125,15 @@ func FetchWorkoutsForDateCmd(ctx context.Context, cacheSvc cache.CacheService, c
 	}
 
 	return func() tea.Msg {
-		endOfDay := xtime.StartOfDay(referenceDate).Add(24 * time.Hour)
+		endOfDay := xtime.StartOfNextDay(referenceDate)
 		result, err := cacheSvc.GetWorkoutsForDateRange(ctx, cycleStart, endOfDay)
 		if err != nil {
-			return WorkoutsMsg{Err: err}
+			return WorkoutsMsg{CycleStart: cycleStart, Err: err}
 		}
 		if result == nil {
-			return WorkoutsMsg{}
+			return WorkoutsMsg{CycleStart: cycleStart}
 		}
-		return WorkoutsMsg{Workouts: result.Data, FromCache: result.FromCache}
+		return WorkoutsMsg{CycleStart: cycleStart, Workouts: result.Data, FromCache: result.FromCache}
 	}
 }
 
@@ -147,6 +148,7 @@ type HistoricalDataMsg struct {
 
 // CalendarDataMsg contains recovery and cycle data for calendar month coloring.
 type CalendarDataMsg struct {
+	Month      time.Time // the month that was requested
 	Recoveries []whoop.Recovery
 	Cycles     []whoop.Cycle
 	FromCache  bool
@@ -157,19 +159,19 @@ type CalendarDataMsg struct {
 func FetchCalendarDataCmd(ctx context.Context, cacheSvc cache.CacheService, month time.Time) tea.Cmd {
 	if cacheSvc == nil {
 		return func() tea.Msg {
-			return CalendarDataMsg{}
+			return CalendarDataMsg{Month: month}
 		}
 	}
 
 	return func() tea.Msg {
 		result, err := cacheSvc.GetCalendarData(ctx, month)
 		if err != nil {
-			return CalendarDataMsg{Err: err}
+			return CalendarDataMsg{Month: month, Err: err}
 		}
 		if result == nil {
-			return CalendarDataMsg{}
+			return CalendarDataMsg{Month: month}
 		}
-		return CalendarDataMsg{Recoveries: result.Recoveries, Cycles: result.Cycles, FromCache: result.FromCache}
+		return CalendarDataMsg{Month: month, Recoveries: result.Recoveries, Cycles: result.Cycles, FromCache: result.FromCache}
 	}
 }
 
