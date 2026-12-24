@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.23](https://github.com/garrettladley/thoop/compare/v0.1.22...v0.1.23) (2026-12-24)
+
+
+### Features
+
+* **api:** generate server interface and client from openapi spec ([#168](https://github.com/garrettladley/thoop/issues/168)) ([7a8bd70](https://github.com/garrettladley/thoop/commit/7a8bd7015f5705b14bdaf392dc1b0c70945a0c42))
+* **go:** migrate to go 1.27 ([#166](https://github.com/garrettladley/thoop/issues/166)) ([c102638](https://github.com/garrettladley/thoop/commit/c1026384e0635b30d4401f5d76150b0aa82989f9))
+
+
+### Bug Fixes
+
+* correct data, sync, login, server, mcp and tui behavior ([#170](https://github.com/garrettladley/thoop/issues/170)) ([9efbcd4](https://github.com/garrettladley/thoop/commit/9efbcd4f3c7cc54e95d45dcded166f691003879e))
+* **xhttp:** replay request body on retry ([#169](https://github.com/garrettladley/thoop/issues/169)) ([365b158](https://github.com/garrettladley/thoop/commit/365b158fba8d500fc18bf402ed41e94d335c8ddd))
+
 ## [0.1.22](https://github.com/garrettladley/thoop/compare/v0.1.21...v0.1.22) (2026-05-22)
 
 
