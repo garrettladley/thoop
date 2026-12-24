@@ -190,6 +190,16 @@ sqlc-vet:
 sqlc-diff:
     sqlc diff
 
+# generate the API server interface and client from the OpenAPI spec
+[group('codegen')]
+openapi-generate:
+    go generate ./internal/api
+
+# verify OpenAPI generated code is up to date
+[group('ci')]
+openapi-verify: openapi-generate
+    git diff --exit-code -- internal/api
+
 # start all services (redis, postgres)
 [group('db')]
 up:

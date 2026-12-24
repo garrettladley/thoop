@@ -1,28 +1,20 @@
 package sse
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strconv"
 	"time"
 
+	"github.com/garrettladley/thoop/internal/api"
 	"github.com/garrettladley/thoop/internal/storage"
 	"github.com/garrettladley/thoop/internal/xhttp"
-	go_json "github.com/goccy/go-json"
 	"golang.org/x/oauth2"
 )
 
-type PollResponse struct {
-	Notifications []storage.Notification `json:"notifications"`
-}
-
 type PollClient struct {
-	baseURL    string
-	httpClient *http.Client
-	transport  *pollTransport
+	api       *api.ClientWithResponses
+	transport *pollTransport
 }
 
 func NewPollClient(baseURL string, tokenSource oauth2.TokenSource, sessionID string, apiKey string) *PollClient {
@@ -34,9 +26,8 @@ func NewPollClient(baseURL string, tokenSource oauth2.TokenSource, sessionID str
 	}
 	retryTransport := xhttp.NewRetryTransport(transport, xhttp.DefaultRetryConfig())
 	return &PollClient{
-		baseURL:    baseURL,
-		httpClient: &http.Client{Transport: retryTransport, Timeout: 30 * time.Second},
-		transport:  transport,
+		api:       api.New(baseURL, &http.Client{Transport: retryTransport, Timeout: 30 * time.Second}),
+		transport: transport,
 	}
 }
 
@@ -44,42 +35,36 @@ const defaultPollLimit = 100
 
 // Poll fetches unacknowledged notifications using cursor-based pagination.
 // Pass cursor=0 for the first page. Returns notifications with id > cursor.
-func (c *PollClient) Poll(ctx context.Context, cursor int64, limit int32) (*PollResponse, error) {
-	u, err := url.Parse(c.baseURL + "/api/notifications")
-	if err != nil {
-		return nil, fmt.Errorf("parsing URL: %w", err)
-	}
-
-	q := u.Query()
+func (c *PollClient) Poll(ctx context.Context, cursor int64, limit int32) ([]storage.Notification, error) {
+	var params api.ListNotificationsParams
 	if cursor > 0 {
-		q.Set("cursor", strconv.FormatInt(cursor, 10))
+		params.Cursor = &cursor
 	}
 	if limit > 0 {
-		q.Set("limit", strconv.FormatInt(int64(limit), 10))
+		params.Limit = &limit
 	}
-	u.RawQuery = q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	resp, err := c.api.ListNotificationsWithResponse(ctx, &params)
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+		return nil, fmt.Errorf("listing notifications: %w", err)
+	}
+	if resp.JSON200 == nil {
+		return nil, fmt.Errorf("unexpected status: %d", resp.StatusCode())
 	}
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("executing request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status: %d", resp.StatusCode)
-	}
-
-	var result PollResponse
-	if err := go_json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding response: %w", err)
+	notifications := make([]storage.Notification, 0, len(resp.JSON200.Notifications))
+	for _, n := range resp.JSON200.Notifications {
+		notifications = append(notifications, storage.Notification{
+			ID:         n.ID,
+			TraceID:    n.TraceID,
+			EntityType: storage.EntityType(n.EntityType),
+			EntityID:   n.EntityID,
+			Action:     storage.Action(n.Action),
+			Timestamp:  n.Timestamp,
+		})
 	}
 
-	return &result, nil
+	return notifications, nil
 }
 
 func (c *PollClient) Ack(ctx context.Context, traceIDs []string) error {
@@ -87,25 +72,12 @@ func (c *PollClient) Ack(ctx context.Context, traceIDs []string) error {
 		return nil
 	}
 
-	body, err := go_json.Marshal(map[string][]string{"trace_ids": traceIDs})
+	resp, err := c.api.AckNotificationsWithResponse(ctx, api.AckNotificationsRequest{TraceIds: traceIDs})
 	if err != nil {
-		return fmt.Errorf("marshaling request: %w", err)
+		return fmt.Errorf("acknowledging notifications: %w", err)
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/notifications/ack", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("creating request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("executing request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status: %d", resp.StatusCode)
+	if resp.StatusCode() != http.StatusOK {
+		return fmt.Errorf("unexpected status: %d", resp.StatusCode())
 	}
 
 	return nil
@@ -122,12 +94,12 @@ func (c *PollClient) PollAll(ctx context.Context, ch chan<- storage.Notification
 		total  int
 	)
 	for {
-		resp, err := c.Poll(ctx, cursor, defaultPollLimit)
+		notifications, err := c.Poll(ctx, cursor, defaultPollLimit)
 		if err != nil {
 			return total, err
 		}
 
-		for _, n := range resp.Notifications {
+		for _, n := range notifications {
 			select {
 			case ch <- n:
 				total++
@@ -136,11 +108,11 @@ func (c *PollClient) PollAll(ctx context.Context, ch chan<- storage.Notification
 			}
 		}
 
-		if len(resp.Notifications) < defaultPollLimit {
+		if len(notifications) < defaultPollLimit {
 			break
 		}
 
-		cursor = resp.Notifications[len(resp.Notifications)-1].ID
+		cursor = notifications[len(notifications)-1].ID
 	}
 
 	return total, nil

@@ -1,0 +1,6 @@
+package: api
+output: client.gen.go
+generate:
+  client: true
+output-options:
+  name-normalizer: ToCamelCaseWithInitialisms

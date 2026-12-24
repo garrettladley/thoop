@@ -109,6 +109,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	proxyHandler := handler.NewProxy(proxyService)
 	notificationsHandler := handler.NewNotifications(notificationService)
 	sseHandler := handler.NewSSE(notificationService)
+	apiHandler := handler.NewAPI(authHandler, notificationsHandler)
 
 	mux := http.NewServeMux()
 
@@ -116,7 +117,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	unauthedMux := http.NewServeMux()
 	unauthedMux.HandleFunc("GET /auth/start", authHandler.HandleAuthStart)
 	unauthedMux.HandleFunc("GET /auth/callback", authHandler.HandleAuthCallback)
-	unauthedMux.HandleFunc("POST /auth/refresh", authHandler.HandleRefresh)
+	unauthedMux.Handle("/auth/refresh", apiHandler)
 	unauthedMux.HandleFunc("POST /webhooks/whoop", webhookHandler.HandleWebhook)
 	unauthedMux.HandleFunc("GET /health", handler.HandleHealth)
 	unauthedMux.HandleFunc("GET /privacy", handler.HandlePrivacy)
@@ -139,8 +140,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	mux.Handle("/api/whoop/", whoopWrapped)
 
 	notificationsMux := http.NewServeMux()
-	notificationsMux.HandleFunc("GET /api/notifications", notificationsHandler.HandlePoll)
-	notificationsMux.HandleFunc("POST /api/notifications/ack", notificationsHandler.HandleAcknowledge)
+	notificationsMux.Handle("/api/notifications", apiHandler)
+	notificationsMux.Handle("/api/notifications/ack", apiHandler)
 	notificationsMux.HandleFunc("GET /api/notifications/stream", sseHandler.HandleStream)
 	notificationsWrapped := middleware.Chain(notificationsMux,
 		servermw.APIKeyAuth(userService),

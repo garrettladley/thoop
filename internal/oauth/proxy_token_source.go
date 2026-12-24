@@ -1,7 +1,6 @@
 package oauth
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,8 +9,7 @@ import (
 	"sync"
 	"time"
 
-	go_json "github.com/goccy/go-json"
-
+	"github.com/garrettladley/thoop/internal/api"
 	"github.com/garrettladley/thoop/internal/keyring"
 	litesqlc "github.com/garrettladley/thoop/internal/sqlite/sqlc"
 	"golang.org/x/oauth2"
@@ -23,22 +21,18 @@ var _ TokenSource = (*ProxyTokenSource)(nil)
 // refreshing tokens via the server's /auth/refresh endpoint.
 // Secrets are stored in the OS keyring, metadata in SQLite.
 type ProxyTokenSource struct {
-	serverURL string
-	querier   litesqlc.Querier
-	keyring   keyring.Store
-	client    *http.Client
-	mu        sync.Mutex
-	token     *oauth2.Token
+	querier litesqlc.Querier
+	keyring keyring.Store
+	api     *api.ClientWithResponses
+	mu      sync.Mutex
+	token   *oauth2.Token
 }
 
 func NewProxyTokenSource(serverURL string, querier litesqlc.Querier, kr keyring.Store) *ProxyTokenSource {
 	return &ProxyTokenSource{
-		serverURL: serverURL,
-		querier:   querier,
-		keyring:   kr,
-		client: &http.Client{
-			Timeout: 10 * time.Second,
-		},
+		querier: querier,
+		keyring: kr,
+		api:     api.New(serverURL, &http.Client{Timeout: 10 * time.Second}),
 	}
 }
 
@@ -136,49 +130,21 @@ func (s *ProxyTokenSource) saveCredentials(ctx context.Context, token *oauth2.To
 }
 
 func (s *ProxyTokenSource) refreshViaProxy(ctx context.Context, refreshToken string) (*oauth2.Token, error) {
-	reqBody := struct {
-		RefreshToken string `json:"refresh_token"`
-	}{
-		RefreshToken: refreshToken,
-	}
-
-	body, err := go_json.Marshal(reqBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request body: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverURL+"/auth/refresh", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := s.client.Do(req)
+	resp, err := s.api.RefreshTokenWithResponse(ctx, api.RefreshTokenRequest{RefreshToken: refreshToken})
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("refresh failed with status %d", resp.StatusCode)
-	}
-
-	var respBody struct {
-		AccessToken  string `json:"access_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int    `json:"expires_in"`
-		RefreshToken string `json:"refresh_token"`
-	}
-
-	if err := go_json.NewDecoder(resp.Body).Decode(&respBody); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+	if resp.JSON200 == nil {
+		return nil, fmt.Errorf("refresh failed with status %d", resp.StatusCode())
 	}
 
 	token := &oauth2.Token{
-		AccessToken:  respBody.AccessToken,
-		TokenType:    respBody.TokenType,
-		RefreshToken: respBody.RefreshToken,
-		Expiry:       time.Now().Add(time.Duration(respBody.ExpiresIn) * time.Second),
+		AccessToken: resp.JSON200.AccessToken,
+		TokenType:   resp.JSON200.TokenType,
+		Expiry:      time.Now().Add(time.Duration(resp.JSON200.ExpiresIn) * time.Second),
+	}
+	if resp.JSON200.RefreshToken != nil {
+		token.RefreshToken = *resp.JSON200.RefreshToken
 	}
 
 	return token, nil
