@@ -16,6 +16,8 @@ import (
 	"golang.org/x/oauth2"
 )
 
+const testAccessToken = "access"
+
 type fakeStore struct {
 	storage.NotificationStore
 	pending []storage.Notification
@@ -43,7 +45,7 @@ func newTestClient(t *testing.T, store *fakeStore) *PollClient {
 
 	h := handler.NewAPI(handler.NewAuth(nil), handler.NewNotifications(notification.NewStore(store)))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer access" ||
+		if r.Header.Get("Authorization") != "Bearer "+testAccessToken ||
 			xhttp.GetRequestHeaderAPIKey(r) != "key" ||
 			xhttp.GetRequestHeaderSessionID(r) != "session" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -53,7 +55,7 @@ func newTestClient(t *testing.T, store *fakeStore) *PollClient {
 	}))
 	t.Cleanup(srv.Close)
 
-	tokens := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access"})
+	tokens := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: testAccessToken})
 	return NewPollClient(srv.URL, tokens, "session", "key")
 }
 
