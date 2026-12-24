@@ -38,6 +38,22 @@ type CursorResult[T any] struct {
 
 const DefaultPageSize = 50
 
+// Times are stored as text and compared lexically by SQLite, so every start time
+// that is written or used as a range bound must be in UTC.
+
+// trimPage drops the look-ahead row from a full page. The cursor is a start time and
+// is exclusive, so rows sharing the look-ahead row's start are left for the next page.
+func trimPage[T any](rows []T, start func(T) time.Time) []T {
+	last := len(rows) - 1
+	next := start(rows[last])
+	for n := last; n > 0; n-- {
+		if !start(rows[n-1]).Equal(next) {
+			return rows[:n]
+		}
+	}
+	return rows[:last] // the whole page shares one start; the cursor cannot split it
+}
+
 type SyncState struct {
 	BackfillComplete     bool
 	BackfillWatermark    *time.Time
@@ -71,6 +87,7 @@ type RecoveryRepository interface {
 	Get(ctx context.Context, cycleID int64) (*whoop.Recovery, error)
 	GetByCycleIDs(ctx context.Context, cycleIDs []int64) ([]whoop.Recovery, error)
 	Delete(ctx context.Context, cycleID int64) error
+	DeleteBySleepID(ctx context.Context, sleepID string) error
 }
 
 type SleepRepository interface {

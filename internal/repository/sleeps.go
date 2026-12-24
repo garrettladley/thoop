@@ -39,7 +39,7 @@ func (r *sleepRepo) Upsert(ctx context.Context, sleep *whoop.Sleep) error {
 		UserID:         sleep.UserID,
 		CreatedAt:      sleep.CreatedAt,
 		UpdatedAt:      sleep.UpdatedAt,
-		Start:          sleep.Start,
+		Start:          sleep.Start.UTC(),
 		End:            sleep.End,
 		TimezoneOffset: sleep.TimezoneOffset,
 		Nap:            nap,
@@ -96,15 +96,15 @@ func (r *sleepRepo) GetByDateRange(ctx context.Context, start, end time.Time, cu
 
 	if cursor != nil && cursor.Cursor != nil {
 		rows, err = r.q.GetSleepsByDateRangeCursor(ctx, litesqlc.GetSleepsByDateRangeCursorParams{
-			RangeStart: start,
-			RangeEnd:   end,
-			Cursor:     *cursor.Cursor,
+			RangeStart: start.UTC(),
+			RangeEnd:   end.UTC(),
+			Cursor:     cursor.Cursor.UTC(),
 			Limit:      fetchLimit,
 		})
 	} else {
 		rows, err = r.q.GetSleepsByDateRange(ctx, litesqlc.GetSleepsByDateRangeParams{
-			RangeStart: start,
-			RangeEnd:   end,
+			RangeStart: start.UTC(),
+			RangeEnd:   end.UTC(),
 			Limit:      fetchLimit,
 		})
 	}
@@ -114,7 +114,7 @@ func (r *sleepRepo) GetByDateRange(ctx context.Context, start, end time.Time, cu
 
 	hasMore := int64(len(rows)) > limit
 	if hasMore {
-		rows = rows[:limit]
+		rows = trimPage(rows, func(row litesqlc.Sleep) time.Time { return row.Start })
 	}
 
 	sleeps, err := r.toDomainSlice(rows)

@@ -12,6 +12,7 @@ import (
 type Querier interface {
 	DeleteCycle(ctx context.Context, id int64) error
 	DeleteRecovery(ctx context.Context, cycleID int64) error
+	DeleteRecoveryBySleepID(ctx context.Context, sleepID string) error
 	DeleteSleep(ctx context.Context, id string) error
 	DeleteTokenMetadata(ctx context.Context) error
 	DeleteWorkout(ctx context.Context, id string) error

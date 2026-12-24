@@ -20,13 +20,13 @@ SELECT * FROM cycles ORDER BY start DESC LIMIT ?;
 
 -- name: GetCyclesByDateRange :many
 SELECT * FROM cycles
-WHERE start >= sqlc.arg(range_start) AND start <= sqlc.arg(range_end)
+WHERE start >= sqlc.arg(range_start) AND start < sqlc.arg(range_end)
 ORDER BY start DESC
 LIMIT sqlc.arg(limit);
 
 -- name: GetCyclesByDateRangeCursor :many
 SELECT * FROM cycles
-WHERE start >= sqlc.arg(range_start) AND start <= sqlc.arg(range_end) AND start < sqlc.arg(cursor)
+WHERE start >= sqlc.arg(range_start) AND start < sqlc.arg(range_end) AND start < sqlc.arg(cursor)
 ORDER BY start DESC
 LIMIT sqlc.arg(limit);
 

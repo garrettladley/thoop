@@ -162,7 +162,7 @@ func TestService_GetWorkoutsForDateRangeFollowsAPIPagination(t *testing.T) {
 
 	server, requests := newPaginatedWorkoutServer(t)
 
-	tokenSource := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "test"})
+	tokenSource := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: testAccessToken})
 	client := whoop.New(tokenSource, whoop.WithProxyURL(server.URL), whoop.WithTimeout(time.Second))
 	svc := NewService(client, nil)
 

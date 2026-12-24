@@ -49,7 +49,7 @@ func (c *DefaultStalenessChecker) ShouldRefresh(scoreState whoop.ScoreState, dat
 
 	case whoop.ScoreStateScored:
 		// scored data is stable, but today's data might still update
-		if xtime.SameDay(dataDate, now) {
+		if xtime.SameDay(dataDate.In(now.Location()), now) {
 			return age > c.todayScoredRefreshAfter
 		}
 		// historical scored data is very stable

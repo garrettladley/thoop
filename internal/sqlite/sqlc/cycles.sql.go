@@ -72,7 +72,7 @@ func (q *Queries) GetCycleByDate(ctx context.Context, arg GetCycleByDateParams) 
 
 const getCyclesByDateRange = `-- name: GetCyclesByDateRange :many
 SELECT id, user_id, created_at, updated_at, start, "end", timezone_offset, score_state, score_json, fetched_at FROM cycles
-WHERE start >= ?1 AND start <= ?2
+WHERE start >= ?1 AND start < ?2
 ORDER BY start DESC
 LIMIT ?3
 `
@@ -119,7 +119,7 @@ func (q *Queries) GetCyclesByDateRange(ctx context.Context, arg GetCyclesByDateR
 
 const getCyclesByDateRangeCursor = `-- name: GetCyclesByDateRangeCursor :many
 SELECT id, user_id, created_at, updated_at, start, "end", timezone_offset, score_state, score_json, fetched_at FROM cycles
-WHERE start >= ?1 AND start <= ?2 AND start < ?3
+WHERE start >= ?1 AND start < ?2 AND start < ?3
 ORDER BY start DESC
 LIMIT ?4
 `

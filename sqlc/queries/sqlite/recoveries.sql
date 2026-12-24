@@ -18,3 +18,6 @@ SELECT * FROM recoveries WHERE cycle_id IN (sqlc.slice('cycle_ids'));
 
 -- name: DeleteRecovery :exec
 DELETE FROM recoveries WHERE cycle_id = ?;
+
+-- name: DeleteRecoveryBySleepID :exec
+DELETE FROM recoveries WHERE sleep_id = ?;

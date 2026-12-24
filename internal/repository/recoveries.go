@@ -1,10 +1,12 @@
 package repository
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/garrettladley/thoop/internal/client/whoop"
 	litesqlc "github.com/garrettladley/thoop/internal/sqlite/sqlc"
@@ -60,6 +62,7 @@ func (r *recoveryRepo) Get(ctx context.Context, cycleID int64) (*whoop.Recovery,
 	return r.toDomain(row)
 }
 
+// GetByCycleIDs returns the recoveries for the given cycles, in the order of cycleIDs.
 func (r *recoveryRepo) GetByCycleIDs(ctx context.Context, cycleIDs []int64) ([]whoop.Recovery, error) {
 	if len(cycleIDs) == 0 {
 		return []whoop.Recovery{}, nil
@@ -69,6 +72,14 @@ func (r *recoveryRepo) GetByCycleIDs(ctx context.Context, cycleIDs []int64) ([]w
 	if err != nil {
 		return nil, fmt.Errorf("%w", err)
 	}
+
+	position := make(map[int64]int, len(cycleIDs))
+	for i, id := range cycleIDs {
+		position[id] = i
+	}
+	slices.SortFunc(rows, func(a, b litesqlc.Recovery) int {
+		return cmp.Compare(position[a.CycleID], position[b.CycleID])
+	})
 	return r.toDomainSlice(rows)
 }
 
@@ -107,6 +118,14 @@ func (r *recoveryRepo) toDomainSlice(rows []litesqlc.Recovery) ([]whoop.Recovery
 
 func (r *recoveryRepo) Delete(ctx context.Context, cycleID int64) error {
 	err := r.q.DeleteRecovery(ctx, cycleID)
+	if err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	return nil
+}
+
+func (r *recoveryRepo) DeleteBySleepID(ctx context.Context, sleepID string) error {
+	err := r.q.DeleteRecoveryBySleepID(ctx, sleepID)
 	if err != nil {
 		return fmt.Errorf("%w", err)
 	}

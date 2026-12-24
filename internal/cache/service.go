@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -52,7 +53,7 @@ func (s *Service) GetCycleForDate(ctx context.Context, date time.Time) (*CacheRe
 		cached, err := s.repo.Cycles.GetByDate(ctx, date)
 		if err == nil && cached != nil {
 			// check staleness based on score state and time
-			if !s.stalenessChecker.ShouldRefresh(cached.ScoreState, cached.Start, cached.UpdatedAt) {
+			if !s.shouldRefreshCycle(cached) {
 				return &CacheResult[*whoop.Cycle]{Data: cached, FromCache: true}, nil
 			}
 		}
@@ -67,7 +68,7 @@ func (s *Service) GetCycleForDate(ctx context.Context, date time.Time) (*CacheRe
 	defer cancel()
 
 	start := xtime.StartOfDay(date)
-	end := start.Add(24 * time.Hour)
+	end := xtime.StartOfNextDay(date)
 
 	cycles, err := s.client.Cycle.List(ctx, &whoop.ListParams{
 		Limit: 1,
@@ -160,19 +161,21 @@ func (s *Service) GetSleepForCycle(ctx context.Context, cycleID int64) (*CacheRe
 
 // GetWorkoutsForDateRange fetches workouts within a date range.
 func (s *Service) GetWorkoutsForDateRange(ctx context.Context, start, end time.Time) (*CacheResult[[]whoop.Workout], error) {
-	// 1. try cache first
-	if cached := s.tryGetWorkoutsFromCache(ctx, start, end); cached != nil {
-		return cached, nil
-	}
-
-	// 2. fetch from API
+	// 1. the cache is only a fallback, as it cannot be trusted to be complete: any number
+	// of workouts per day is valid, so nothing distinguishes a full range from one where a
+	// single workout was cached by a notification.
 	if s.client == nil {
+		if cached := s.tryGetWorkoutsFromCache(ctx, start, end); cached != nil {
+			return cached, nil
+		}
 		return &CacheResult[[]whoop.Workout]{Data: nil, FromCache: false}, nil
 	}
 
+	callerCtx := ctx // outlives the API timeout
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
+	// 2. fetch from API
 	var allWorkouts []whoop.Workout
 	var nextToken *string
 
@@ -184,6 +187,9 @@ func (s *Service) GetWorkoutsForDateRange(ctx context.Context, start, end time.T
 			NextToken: nextToken,
 		})
 		if err != nil {
+			if cached := s.tryGetWorkoutsFromCache(callerCtx, start, end); cached != nil {
+				return cached, nil
+			}
 			return nil, fmt.Errorf("list workouts: %w", err)
 		}
 		allWorkouts = append(allWorkouts, resp.Records...)
@@ -247,11 +253,14 @@ func (s *Service) GetCalendarData(ctx context.Context, month time.Time) (*Calend
 
 	var fetchedRecoveries []whoop.Recovery
 	var fetchedCycles []whoop.Cycle
+	var fetchErr error
 
 	for _, r := range missingRanges {
 		var (
 			rangeCycles     []whoop.Cycle
 			rangeRecoveries []whoop.Recovery
+			cycleErr        error
+			recoveryErr     error
 			wg              sync.WaitGroup
 		)
 
@@ -269,6 +278,7 @@ func (s *Service) GetCalendarData(ctx context.Context, month time.Time) (*Calend
 				}
 				resp, err := s.client.Cycle.List(ctx, params)
 				if err != nil {
+					cycleErr = err
 					return
 				}
 				rangeCycles = append(rangeCycles, resp.Records...)
@@ -291,6 +301,7 @@ func (s *Service) GetCalendarData(ctx context.Context, month time.Time) (*Calend
 				}
 				resp, err := s.client.Recovery.List(ctx, params)
 				if err != nil {
+					recoveryErr = err
 					return
 				}
 				rangeRecoveries = append(rangeRecoveries, resp.Records...)
@@ -303,6 +314,7 @@ func (s *Service) GetCalendarData(ctx context.Context, month time.Time) (*Calend
 
 		wg.Wait()
 
+		fetchErr = cmp.Or(fetchErr, cycleErr, recoveryErr)
 		fetchedCycles = append(fetchedCycles, rangeCycles...)
 		fetchedRecoveries = append(fetchedRecoveries, rangeRecoveries...)
 	}
@@ -326,6 +338,11 @@ func (s *Service) GetCalendarData(ctx context.Context, month time.Time) (*Calend
 		return &CalendarData{Recoveries: cachedRecoveries, Cycles: cachedCycles, FromCache: true}, nil
 	}
 
+	// partial data is still worth showing, but a failure with none is not an empty month
+	if fetchErr != nil && len(allRecoveries) == 0 && len(allCycles) == 0 {
+		return nil, fmt.Errorf("fetch calendar data: %w", fetchErr)
+	}
+
 	return &CalendarData{
 		Recoveries: allRecoveries,
 		Cycles:     allCycles,
@@ -336,7 +353,7 @@ func (s *Service) GetCalendarData(ctx context.Context, month time.Time) (*Calend
 // GetHistoricalData fetches bundled historical data for charts.
 func (s *Service) GetHistoricalData(ctx context.Context, referenceDate time.Time, days int) (*HistoricalData, error) {
 	startOfDay := xtime.StartOfDay(referenceDate)
-	endOfDay := startOfDay.Add(24 * time.Hour)
+	endOfDay := xtime.StartOfNextDay(referenceDate)
 	startDate := startOfDay.AddDate(0, 0, -days)
 
 	// 1. load all cached data from SQLite
@@ -344,8 +361,8 @@ func (s *Service) GetHistoricalData(ctx context.Context, referenceDate time.Time
 
 	// 2. check if all cached data is fresh
 	allFresh := len(cachedCycles) > 0
-	for _, c := range cachedCycles {
-		if s.stalenessChecker.ShouldRefresh(c.ScoreState, c.Start, c.UpdatedAt) {
+	for i := range cachedCycles {
+		if s.shouldRefreshCycle(&cachedCycles[i]) {
 			allFresh = false
 			break
 		}
@@ -494,6 +511,22 @@ func (s *Service) GetHistoricalData(ctx context.Context, referenceDate time.Time
 	}, nil
 }
 
+// shouldRefreshCycle applies the staleness rules to a cycle. A cycle usually starts the
+// evening before, so one that has not ended counts as today's rather than historical.
+func (s *Service) shouldRefreshCycle(c *whoop.Cycle) bool {
+	dataDate := c.Start
+	if c.End == nil {
+		dataDate = time.Now()
+	}
+	return s.stalenessChecker.ShouldRefresh(c.ScoreState, dataDate, c.UpdatedAt)
+}
+
+// dateKey returns the calendar date of t in loc. Cached times are in UTC, so they must
+// be converted before being matched against the days of a requested range.
+func dateKey(t time.Time, loc *time.Location) string {
+	return t.In(loc).Format(time.DateOnly)
+}
+
 // tryGetWorkoutsFromCache attempts to load fresh workouts from cache.
 func (s *Service) tryGetWorkoutsFromCache(ctx context.Context, start, end time.Time) *CacheResult[[]whoop.Workout] {
 	if s.repo == nil {
@@ -545,9 +578,12 @@ func (s *Service) loadCalendarCache(ctx context.Context, start, end time.Time) (
 	// only mark dates as cached if we have BOTH cycle AND recovery
 	cachedDates := make(map[string]bool)
 	for _, r := range recoveries {
+		// a recovery cached before it was scored must be fetched again
+		if r.ScoreState == whoop.ScoreStatePendingScore && s.stalenessChecker.ShouldRefresh(r.ScoreState, r.CreatedAt, r.UpdatedAt) {
+			continue
+		}
 		if cycleStart, ok := cycleStartByID[r.CycleID]; ok {
-			dateKey := cycleStart.Format("2006-01-02")
-			cachedDates[dateKey] = true
+			cachedDates[dateKey(cycleStart, start.Location())] = true
 		}
 	}
 
@@ -604,10 +640,15 @@ func (s *Service) tryGetCyclesFromCache(ctx context.Context, start, end time.Tim
 		return nil
 	}
 
-	for _, c := range cycles {
-		if s.stalenessChecker.ShouldRefresh(c.ScoreState, c.Start, c.UpdatedAt) {
+	cachedDates := make(map[string]bool, len(cycles))
+	for i := range cycles {
+		if s.shouldRefreshCycle(&cycles[i]) {
 			return nil
 		}
+		cachedDates[dateKey(cycles[i].Start, start.Location())] = true
+	}
+	if !s.hasSufficientCoverage(start, end, cachedDates) {
+		return nil
 	}
 
 	return &DateRangeResult[whoop.Cycle]{Records: cycles, FromCache: true}
@@ -631,7 +672,7 @@ func (s *Service) tryGetRecoveriesFromCache(ctx context.Context, cycleIDs []int6
 	}
 
 	// require 80% coverage
-	if len(recoveries) < len(cycleIDs)*8/10 {
+	if len(recoveries)*10 < len(cycleIDs)*8 {
 		return nil
 	}
 
@@ -651,10 +692,18 @@ func (s *Service) tryGetSleepsFromCache(ctx context.Context, start, end time.Tim
 		return nil
 	}
 
+	cachedDates := make(map[string]bool, len(sleeps))
 	for _, sl := range sleeps {
 		if s.stalenessChecker.ShouldRefresh(sl.ScoreState, sl.Start, sl.UpdatedAt) {
 			return nil
 		}
+		// a cached nap says nothing about whether that night's sleep is cached
+		if !sl.Nap {
+			cachedDates[dateKey(sl.Start, start.Location())] = true
+		}
+	}
+	if !s.hasSufficientCoverage(start, end, cachedDates) {
+		return nil
 	}
 
 	return &DateRangeResult[whoop.Sleep]{Records: sleeps, FromCache: true}
@@ -889,44 +938,37 @@ func (s *Service) fetchSleepsForRange(ctx context.Context, start, end time.Time)
 	return &DateRangeResult[whoop.Sleep]{Records: allSleeps, FromCache: false}, nil
 }
 
-// MergeRecoverySlices combines two recovery slices, deduping by CycleID.
 // MergeRecoverySlices merges two recovery slices, deduplicating by CycleID.
+// b holds the more recently loaded data and wins over a.
 func MergeRecoverySlices(a, b []whoop.Recovery) []whoop.Recovery {
-	seen := make(map[int64]struct{})
+	index := make(map[int64]int, len(a)+len(b))
 	result := make([]whoop.Recovery, 0, len(a)+len(b))
 
-	for _, r := range a {
-		if _, ok := seen[r.CycleID]; !ok {
-			seen[r.CycleID] = struct{}{}
-			result = append(result, r)
+	for _, r := range slices.Concat(a, b) {
+		if i, ok := index[r.CycleID]; ok {
+			result[i] = r
+			continue
 		}
-	}
-	for _, r := range b {
-		if _, ok := seen[r.CycleID]; !ok {
-			seen[r.CycleID] = struct{}{}
-			result = append(result, r)
-		}
+		index[r.CycleID] = len(result)
+		result = append(result, r)
 	}
 
 	return result
 }
 
 // MergeCycleSlices merges two cycle slices, deduplicating by ID.
+// b holds the more recently loaded data and wins over a.
 func MergeCycleSlices(a, b []whoop.Cycle) []whoop.Cycle {
-	seen := make(map[int64]struct{})
+	index := make(map[int64]int, len(a)+len(b))
 	result := make([]whoop.Cycle, 0, len(a)+len(b))
 
-	for _, c := range a {
-		if _, ok := seen[c.ID]; !ok {
-			seen[c.ID] = struct{}{}
-			result = append(result, c)
+	for _, c := range slices.Concat(a, b) {
+		if i, ok := index[c.ID]; ok {
+			result[i] = c
+			continue
 		}
-	}
-	for _, c := range b {
-		if _, ok := seen[c.ID]; !ok {
-			seen[c.ID] = struct{}{}
-			result = append(result, c)
-		}
+		index[c.ID] = len(result)
+		result = append(result, c)
 	}
 
 	return result

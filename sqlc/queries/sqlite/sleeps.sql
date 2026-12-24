@@ -23,13 +23,13 @@ SELECT * FROM sleeps WHERE cycle_id = ? AND nap = 0 LIMIT 1;
 
 -- name: GetSleepsByDateRange :many
 SELECT * FROM sleeps
-WHERE start >= sqlc.arg(range_start) AND start <= sqlc.arg(range_end)
+WHERE start >= sqlc.arg(range_start) AND start < sqlc.arg(range_end)
 ORDER BY start DESC
 LIMIT sqlc.arg(limit);
 
 -- name: GetSleepsByDateRangeCursor :many
 SELECT * FROM sleeps
-WHERE start >= sqlc.arg(range_start) AND start <= sqlc.arg(range_end) AND start < sqlc.arg(cursor)
+WHERE start >= sqlc.arg(range_start) AND start < sqlc.arg(range_end) AND start < sqlc.arg(cursor)
 ORDER BY start DESC
 LIMIT sqlc.arg(limit);
 

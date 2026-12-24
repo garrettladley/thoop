@@ -60,7 +60,7 @@ func (r *syncStateRepo) MarkBackfillComplete(ctx context.Context) error {
 }
 
 func (r *syncStateRepo) UpdateBackfillWatermark(ctx context.Context, watermark time.Time) error {
-	err := r.q.UpdateBackfillWatermark(ctx, &watermark)
+	err := r.q.UpdateBackfillWatermark(ctx, new(watermark.UTC()))
 	if err != nil {
 		return fmt.Errorf("%w", err)
 	}
@@ -68,7 +68,7 @@ func (r *syncStateRepo) UpdateBackfillWatermark(ctx context.Context, watermark t
 }
 
 func (r *syncStateRepo) UpdateLastFullSync(ctx context.Context, syncTime time.Time) error {
-	err := r.q.UpdateLastFullSync(ctx, &syncTime)
+	err := r.q.UpdateLastFullSync(ctx, new(syncTime.UTC()))
 	if err != nil {
 		return fmt.Errorf("%w", err)
 	}
@@ -84,7 +84,7 @@ func (r *syncStateRepo) GetLastNotificationPoll(ctx context.Context) (*time.Time
 }
 
 func (r *syncStateRepo) UpdateLastNotificationPoll(ctx context.Context, pollTime time.Time) error {
-	err := r.q.UpdateLastNotificationPoll(ctx, &pollTime)
+	err := r.q.UpdateLastNotificationPoll(ctx, new(pollTime.UTC()))
 	if err != nil {
 		return fmt.Errorf("%w", err)
 	}

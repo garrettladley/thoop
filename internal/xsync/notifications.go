@@ -98,14 +98,9 @@ func (p *NotificationProcessor) handleDelete(ctx context.Context, n storage.Noti
 		}
 		return nil
 	case storage.EntityTypeRecovery:
-		sleep, err := p.repo.Sleeps.Get(ctx, n.EntityID)
-		if err != nil {
-			return fmt.Errorf("failed to get sleep: %w", err)
-		}
-		if sleep != nil {
-			if err := p.repo.Recoveries.Delete(ctx, sleep.CycleID); err != nil {
-				return fmt.Errorf("failed to delete recovery: %w", err)
-			}
+		// the sleep itself may already be gone, so match on the recovery's own sleep ID
+		if err := p.repo.Recoveries.DeleteBySleepID(ctx, n.EntityID); err != nil {
+			return fmt.Errorf("failed to delete recovery: %w", err)
 		}
 		return nil
 	default:

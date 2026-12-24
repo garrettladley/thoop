@@ -20,6 +20,15 @@ func (q *Queries) DeleteRecovery(ctx context.Context, cycleID int64) error {
 	return err
 }
 
+const deleteRecoveryBySleepID = `-- name: DeleteRecoveryBySleepID :exec
+DELETE FROM recoveries WHERE sleep_id = ?
+`
+
+func (q *Queries) DeleteRecoveryBySleepID(ctx context.Context, sleepID string) error {
+	_, err := q.db.ExecContext(ctx, deleteRecoveryBySleepID, sleepID)
+	return err
+}
+
 const getRecoveriesByCycleIDs = `-- name: GetRecoveriesByCycleIDs :many
 SELECT cycle_id, sleep_id, user_id, created_at, updated_at, score_state, score_json, fetched_at FROM recoveries WHERE cycle_id IN (/*SLICE:cycle_ids*/?)
 `
