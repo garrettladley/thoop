@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+	"time"
 
 	"github.com/charmbracelet/fang"
 	"github.com/spf13/cobra"
@@ -19,7 +20,7 @@ func main() {
 		Use:   "thoop",
 		Short: "WHOOP data in your terminal",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := updateVersionIfNecessary(cmd.Context()); err != nil {
+			if err := updateVersionIfNecessary(cmd.Context(), github.NewClient()); err != nil {
 				return err
 			}
 			return runTUI(cmd, args)
@@ -41,10 +42,21 @@ func main() {
 	}
 }
 
-func updateVersionIfNecessary(ctx context.Context) error {
-	latest, err := github.NewClient().GetLatestThoopRelease(ctx)
+// updateCheckTimeout bounds how long a slow network can delay startup.
+const updateCheckTimeout = 3 * time.Second
+
+func updateVersionIfNecessary(ctx context.Context, client *github.Client) error {
+	checkCtx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+	defer cancel()
+
+	latest, err := client.GetLatestThoopRelease(checkCtx)
+	if ctx.Err() != nil {
+		return fmt.Errorf("checking for updates: %w", ctx.Err())
+	}
 	if err != nil {
-		return fmt.Errorf("failed to get latest release: %w", err)
+		// thoop is local-first, so it must start without a network
+		fmt.Fprintf(os.Stderr, "Skipping update check: %v\n", err)
+		return nil
 	}
 
 	var (
