@@ -33,11 +33,12 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Cause }
 
-func Unauthorized(opts ...Option) *Error       { return newErr(http.StatusUnauthorized, opts) }
-func Forbidden(opts ...Option) *Error          { return newErr(http.StatusForbidden, opts) }
-func BadRequest(opts ...Option) *Error         { return newErr(http.StatusBadRequest, opts) }
-func NotFound(opts ...Option) *Error           { return newErr(http.StatusNotFound, opts) }
-func Internal(opts ...Option) *Error           { return newErr(http.StatusInternalServerError, opts) }
+func Unauthorized(opts ...Option) *Error { return newErr(http.StatusUnauthorized, opts) }
+func Forbidden(opts ...Option) *Error    { return newErr(http.StatusForbidden, opts) }
+func BadRequest(opts ...Option) *Error   { return newErr(http.StatusBadRequest, opts) }
+func NotFound(opts ...Option) *Error     { return newErr(http.StatusNotFound, opts) }
+func Internal(opts ...Option) *Error     { return newErr(http.StatusInternalServerError, opts) }
+
 func ServiceUnavailable(opts ...Option) *Error { return newErr(http.StatusServiceUnavailable, opts) }
 func TooManyRequests(opts ...Option) *Error    { return newErr(http.StatusTooManyRequests, opts) }
 
@@ -78,8 +79,7 @@ func WithReason(reason string) Option {
 }
 
 func As(err error) *Error {
-	var e *Error
-	if errors.As(err, &e) {
+	if e, ok := errors.AsType[*Error](err); ok {
 		return e
 	}
 	return nil

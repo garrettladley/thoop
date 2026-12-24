@@ -152,7 +152,7 @@ func parseVersion(v string) (*semver, error) {
 		return nil, fmt.Errorf("invalid minor version: %w", err)
 	}
 
-	patchStr := strings.SplitN(parts[2], "-", 2)[0]
+	patchStr, _, _ := strings.Cut(parts[2], "-")
 	patch, err := strconv.ParseUint(patchStr, 10, 32)
 	if err != nil {
 		return nil, fmt.Errorf("invalid patch version: %w", err)

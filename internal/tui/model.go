@@ -101,6 +101,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.state.dashboard.ScrollOffset > maxScroll {
 					m.state.dashboard.ScrollOffset = maxScroll
 				}
+			default:
+				// horizontal wheel and other buttons don't scroll
 			}
 			return m, nil
 		}
