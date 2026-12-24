@@ -22,7 +22,11 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const stateTTL = 5 * time.Minute
+const (
+	stateTTL = 5 * time.Minute
+
+	maxClientStateLength = 128
+)
 
 type OAuth struct {
 	config       *oauth2.Config
@@ -51,6 +55,9 @@ func (s *OAuth) StartAuth(ctx context.Context, req StartAuthRequest) (*StartAuth
 	if !isValidPort(req.LocalPort) {
 		return nil, ErrInvalidPort
 	}
+	if len(req.ClientState) > maxClientStateLength {
+		return nil, ErrInvalidClientState
+	}
 
 	clientVersion := req.ClientVersion
 	if clientVersion == "" {
@@ -69,6 +76,7 @@ func (s *OAuth) StartAuth(ctx context.Context, req StartAuthRequest) (*StartAuth
 	entry := storage.StateEntry{
 		LocalPort:     req.LocalPort,
 		ClientVersion: clientVersion,
+		ClientState:   req.ClientState,
 		CreatedAt:     time.Now(),
 	}
 
@@ -96,19 +104,21 @@ func (s *OAuth) HandleCallback(ctx context.Context, req CallbackRequest) (*Callb
 
 	if req.ErrorCode != "" {
 		return nil, &AuthError{
-			Err:       ErrAuthDenied,
-			LocalPort: entry.LocalPort,
-			ErrorCode: req.ErrorCode,
-			ErrorDesc: req.ErrorDesc,
+			Err:         ErrAuthDenied,
+			LocalPort:   entry.LocalPort,
+			ClientState: entry.ClientState,
+			ErrorCode:   req.ErrorCode,
+			ErrorDesc:   req.ErrorDesc,
 		}
 	}
 
 	if req.Code == "" {
 		return nil, &AuthError{
-			Err:       ErrInvalidState,
-			LocalPort: entry.LocalPort,
-			ErrorCode: "invalid_request",
-			ErrorDesc: "missing authorization code",
+			Err:         ErrInvalidState,
+			LocalPort:   entry.LocalPort,
+			ClientState: entry.ClientState,
+			ErrorCode:   "invalid_request",
+			ErrorDesc:   "missing authorization code",
 		}
 	}
 
@@ -126,10 +136,11 @@ func (s *OAuth) HandleCallback(ctx context.Context, req CallbackRequest) (*Callb
 	}
 	if !rlState.Allowed {
 		return nil, &AuthError{
-			Err:       ErrRateLimited,
-			LocalPort: entry.LocalPort,
-			ErrorCode: string(intoauth.ErrorCodeRateLimited),
-			ErrorDesc: "rate limit exceeded, please try again later",
+			Err:         ErrRateLimited,
+			LocalPort:   entry.LocalPort,
+			ClientState: entry.ClientState,
+			ErrorCode:   string(intoauth.ErrorCodeRateLimited),
+			ErrorDesc:   "rate limit exceeded, please try again later",
 		}
 	}
 
@@ -148,17 +159,19 @@ func (s *OAuth) HandleCallback(ctx context.Context, req CallbackRequest) (*Callb
 
 	if banned {
 		return nil, &AuthError{
-			Err:       ErrAccountBanned,
-			LocalPort: entry.LocalPort,
-			ErrorCode: string(intoauth.ErrorCodeAccountBanned),
-			ErrorDesc: "your account has been banned",
+			Err:         ErrAccountBanned,
+			LocalPort:   entry.LocalPort,
+			ClientState: entry.ClientState,
+			ErrorCode:   string(intoauth.ErrorCodeAccountBanned),
+			ErrorDesc:   "your account has been banned",
 		}
 	}
 
 	return &CallbackResult{
-		Token:     token,
-		APIKey:    apiKey,
-		LocalPort: entry.LocalPort,
+		Token:       token,
+		APIKey:      apiKey,
+		LocalPort:   entry.LocalPort,
+		ClientState: entry.ClientState,
 	}, nil
 }
 

@@ -68,14 +68,20 @@ func NewServerFlow(serverURL string, querier litesqlc.Querier, kr keyring.Store)
 }
 
 func (f *ServerFlow) Run(ctx context.Context) (*AuthResult, error) {
-	return runFlow(ctx, f.querier, f.keyring, f.authURL, serverCallbackHandler)
+	state, err := GenerateState()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate state: %w", err)
+	}
+	authURL := func(port string) string { return f.authURL(port, state) }
+	return runFlow(ctx, f.querier, f.keyring, authURL, serverCallbackHandler(state))
 }
 
-func (f *ServerFlow) authURL(port string) string {
-	return fmt.Sprintf("%s/auth/start?%s=%s&%s=%s",
+func (f *ServerFlow) authURL(port, state string) string {
+	return fmt.Sprintf("%s/auth/start?%s=%s&%s=%s&%s=%s",
 		f.serverURL,
 		ParamLocalPort, port,
-		ParamClientVersion, url.QueryEscape(thoop.Version))
+		ParamClientVersion, url.QueryEscape(thoop.Version),
+		ParamClientState, url.QueryEscape(state))
 }
 
 type DirectFlow struct {
@@ -202,6 +208,9 @@ func startCallbackServer(ctx context.Context, handler callbackHandler, resultCh 
 
 	mux.HandleFunc(callbackPath, func(w http.ResponseWriter, r *http.Request) {
 		token, apiKey, err := handler(w, r)
+		if errors.Is(err, ErrInvalidState) {
+			return // not from this login, which must stay possible to complete
+		}
 		if err != nil {
 			send(tokenResult{err: err})
 			return
@@ -232,7 +241,19 @@ func startCallbackServer(ctx context.Context, handler callbackHandler, resultCh 
 	return server, port, nil
 }
 
-func serverCallbackHandler(w http.ResponseWriter, r *http.Request) (*oauth2.Token, string, error) {
+// serverCallbackHandler handles redirects from the thoop server. Any web page can send
+// the browser to the callback, so requests without the login's state are rejected.
+func serverCallbackHandler(state string) callbackHandler {
+	return func(w http.ResponseWriter, r *http.Request) (*oauth2.Token, string, error) {
+		if !ValidateState(state, r.URL.Query().Get(ParamClientState)) {
+			http.Error(w, "This response does not belong to the login in progress. Please log in again from thoop.", http.StatusBadRequest)
+			return nil, "", ErrInvalidState
+		}
+		return parseServerCallback(w, r)
+	}
+}
+
+func parseServerCallback(w http.ResponseWriter, r *http.Request) (*oauth2.Token, string, error) {
 	if errParam := r.URL.Query().Get(ParamError); errParam != "" {
 		errDesc := r.URL.Query().Get(ParamErrorDescription)
 

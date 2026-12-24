@@ -29,16 +29,19 @@ func (h *Auth) HandleAuthStart(w http.ResponseWriter, r *http.Request) {
 
 	localPort := r.URL.Query().Get(oauth.ParamLocalPort)
 
+	clientState := r.URL.Query().Get(oauth.ParamClientState)
+
 	req := auth.StartAuthRequest{
 		LocalPort:     localPort,
 		ClientVersion: r.URL.Query().Get(oauth.ParamClientVersion),
+		ClientState:   clientState,
 	}
 
 	result, err := h.service.StartAuth(ctx, req)
 	if err != nil {
 		// handle version error - redirect with version info
 		if verr, ok := errors.AsType[*auth.VersionError](err); ok {
-			redirectWithError(w, r, localPort,
+			redirectWithError(w, r, localPort, clientState,
 				oauth.ErrorCodeIncompatibleVersion,
 				verr.Error(),
 				map[string]string{oauth.ParamMinVersion: verr.MinVersion},
@@ -49,6 +52,11 @@ func (h *Auth) HandleAuthStart(w http.ResponseWriter, r *http.Request) {
 		// handle invalid port
 		if errors.Is(err, auth.ErrInvalidPort) {
 			http.Error(w, "invalid local_port parameter", http.StatusBadRequest)
+			return
+		}
+
+		if errors.Is(err, auth.ErrInvalidClientState) {
+			http.Error(w, "invalid client_state parameter", http.StatusBadRequest)
 			return
 		}
 
@@ -103,7 +111,7 @@ func (h *Auth) HandleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// handle AuthError - redirect with error info
 		if authErr, ok := errors.AsType[*auth.AuthError](err); ok {
-			redirectWithError(w, r, authErr.LocalPort,
+			redirectWithError(w, r, authErr.LocalPort, authErr.ClientState,
 				oauth.ErrorCode(authErr.ErrorCode),
 				authErr.ErrorDesc,
 				authErr.Extra,
@@ -122,14 +130,17 @@ func (h *Auth) HandleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectWithToken(w, r, result.LocalPort, result.Token, result.APIKey)
+	redirectWithToken(w, r, result.LocalPort, result.ClientState, result.Token, result.APIKey)
 }
 
-func redirectWithToken(w http.ResponseWriter, r *http.Request, localPort string, token *oauth2.Token, apiKey string) {
+func redirectWithToken(w http.ResponseWriter, r *http.Request, localPort, clientState string, token *oauth2.Token, apiKey string) {
 	callbackURL := fmt.Sprintf("http://localhost:%s/callback", localPort)
 
 	u, _ := url.Parse(callbackURL)
 	q := u.Query()
+	if clientState != "" {
+		q.Set(oauth.ParamClientState, clientState)
+	}
 
 	q.Set("access_token", token.AccessToken)
 	q.Set("token_type", token.TokenType)
@@ -146,11 +157,14 @@ func redirectWithToken(w http.ResponseWriter, r *http.Request, localPort string,
 	http.Redirect(w, r, u.String(), http.StatusTemporaryRedirect)
 }
 
-func redirectWithError(w http.ResponseWriter, r *http.Request, localPort string, errCode oauth.ErrorCode, errDesc string, extra map[string]string) {
+func redirectWithError(w http.ResponseWriter, r *http.Request, localPort, clientState string, errCode oauth.ErrorCode, errDesc string, extra map[string]string) {
 	callbackURL := fmt.Sprintf("http://localhost:%s/callback", localPort)
 
 	u, _ := url.Parse(callbackURL)
 	q := u.Query()
+	if clientState != "" {
+		q.Set(oauth.ParamClientState, clientState)
+	}
 	q.Set(oauth.ParamError, string(errCode))
 	q.Set(oauth.ParamErrorDescription, errDesc)
 
