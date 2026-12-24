@@ -3,8 +3,10 @@ package xhttp
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -292,6 +294,171 @@ func TestRetryTransport_NetworkError(t *testing.T) {
 	}
 	if attempts.Load() != 3 {
 		t.Errorf("expected 3 attempts, got %d", attempts.Load())
+	}
+}
+
+func TestRetryTransport_ReplaysBodyAfterRetryableStatus(t *testing.T) {
+	t.Parallel()
+
+	const payload = `{"trace_ids":["a","b"]}`
+
+	var attempts atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count := attempts.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("attempt %d: reading body: %v", count, err)
+		}
+		if string(body) != payload {
+			t.Errorf("attempt %d: expected body %q, got %q", count, payload, body)
+		}
+		if count < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	transport := NewRetryTransport(http.DefaultTransport, RetryConfig{
+		MaxAttempts:    3,
+		InitialBackoff: 10 * time.Millisecond,
+	})
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL, strings.NewReader(payload))
+	originalBody := req.Body
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("expected status 200, got %d", resp.StatusCode)
+	}
+	if attempts.Load() != 3 {
+		t.Errorf("expected 3 attempts, got %d", attempts.Load())
+	}
+	if req.Body != originalBody {
+		t.Error("expected the caller's request body to be left unmodified")
+	}
+}
+
+func TestRetryTransport_ReplaysBodyAfterNetworkError(t *testing.T) {
+	t.Parallel()
+
+	const payload = "payload"
+
+	var attempts atomic.Int32
+
+	// Consume and close the body like a real transport, then fail the first 2 times
+	failingTransport := &mockTransport{
+		roundTrip: func(req *http.Request) (*http.Response, error) {
+			count := attempts.Add(1)
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Errorf("attempt %d: reading body: %v", count, err)
+			}
+			_ = req.Body.Close()
+			if string(body) != payload {
+				t.Errorf("attempt %d: expected body %q, got %q", count, payload, body)
+			}
+			if count < 3 {
+				return nil, errors.New("connection reset")
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       http.NoBody,
+			}, nil
+		},
+	}
+
+	transport := NewRetryTransport(failingTransport, RetryConfig{
+		MaxAttempts:    3,
+		InitialBackoff: 10 * time.Millisecond,
+	})
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://example.com", strings.NewReader(payload))
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if attempts.Load() != 3 {
+		t.Errorf("expected 3 attempts, got %d", attempts.Load())
+	}
+}
+
+func TestRetryTransport_UnreplayableBodyStatus(t *testing.T) {
+	t.Parallel()
+
+	var attempts atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "try later")
+	}))
+	defer srv.Close()
+
+	transport := NewRetryTransport(http.DefaultTransport, RetryConfig{
+		MaxAttempts:    3,
+		InitialBackoff: 10 * time.Millisecond,
+	})
+
+	// io.NopCloser hides the concrete reader type, so GetBody is not set
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL, io.NopCloser(strings.NewReader("payload")))
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("expected status 503, got %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading response body: %v", err)
+	}
+	if string(body) != "try later" {
+		t.Errorf("expected readable response body, got %q", body)
+	}
+	if attempts.Load() != 1 {
+		t.Errorf("expected 1 attempt (no retry), got %d", attempts.Load())
+	}
+}
+
+func TestRetryTransport_UnreplayableBodyNetworkError(t *testing.T) {
+	t.Parallel()
+
+	var attempts atomic.Int32
+	errNetwork := errors.New("connection reset")
+
+	transport := NewRetryTransport(&mockTransport{
+		roundTrip: func(*http.Request) (*http.Response, error) {
+			attempts.Add(1)
+			return nil, errNetwork
+		},
+	}, RetryConfig{
+		MaxAttempts:    3,
+		InitialBackoff: 10 * time.Millisecond,
+	})
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://example.com", io.NopCloser(strings.NewReader("payload")))
+	resp, err := transport.RoundTrip(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+
+	if !errors.Is(err, errNetwork) {
+		t.Errorf("expected the network error, got %v", err)
+	}
+	if attempts.Load() != 1 {
+		t.Errorf("expected 1 attempt (no retry), got %d", attempts.Load())
 	}
 }
 

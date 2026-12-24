@@ -63,16 +63,29 @@ func NewRetryTransport(base http.RoundTripper, config RetryConfig) http.RoundTri
 
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	var (
-		resp    *http.Response
-		err     error
-		backoff = t.config.InitialBackoff
+		resp        *http.Response
+		err         error
+		backoff     = t.config.InitialBackoff
+		maxAttempts = t.config.MaxAttempts
 	)
 
-	for attempt := uint(0); attempt < t.config.MaxAttempts; attempt++ {
+	// the first attempt consumes the body, so without GetBody it can't be replayed
+	if hasBody(req) && req.GetBody == nil {
+		maxAttempts = 1
+	}
+
+	for attempt := uint(0); attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			req, err = rewindBody(req)
+			if err != nil {
+				return nil, fmt.Errorf("rewinding request body: %w", err)
+			}
+		}
+
 		resp, err = t.base.RoundTrip(req)
 		// check for network errors (retryable)
 		if err != nil {
-			if attempt+1 >= t.config.MaxAttempts {
+			if attempt+1 >= maxAttempts {
 				return nil, fmt.Errorf("round trip: %w", err)
 			}
 
@@ -90,7 +103,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		// this is the last attempt, return the response as-is
-		if attempt+1 >= t.config.MaxAttempts {
+		if attempt+1 >= maxAttempts {
 			return resp, nil
 		}
 
@@ -111,6 +124,28 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	return resp, nil
+}
+
+// hasBody reports whether req carries a body to send.
+func hasBody(req *http.Request) bool {
+	return req.Body != nil && req.Body != http.NoBody
+}
+
+// rewindBody returns a clone of req with an unread body from GetBody, leaving
+// req unmodified. Requests without a body are returned as is.
+func rewindBody(req *http.Request) (*http.Request, error) {
+	if !hasBody(req) {
+		return req, nil
+	}
+
+	body, err := req.GetBody()
+	if err != nil {
+		return nil, fmt.Errorf("getting body: %w", err)
+	}
+
+	rewound := req.Clone(req.Context())
+	rewound.Body = body
+	return rewound, nil
 }
 
 // isRetryable returns true for status codes that should trigger a retry.
