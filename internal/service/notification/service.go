@@ -7,7 +7,7 @@ import (
 )
 
 type PollResult struct {
-	Notifications []storage.Notification `json:"notifications"`
+	Notifications []storage.Notification
 }
 
 type Service interface {

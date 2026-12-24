@@ -1,17 +1,19 @@
 package handler
 
 import (
-	"net/http"
-	"strconv"
+	"context"
 
-	go_json "github.com/goccy/go-json"
-
+	"github.com/garrettladley/thoop/internal/api"
 	"github.com/garrettladley/thoop/internal/service/notification"
-	"github.com/garrettladley/thoop/internal/validator"
+	"github.com/garrettladley/thoop/internal/storage"
 	"github.com/garrettladley/thoop/internal/xcontext"
 	"github.com/garrettladley/thoop/internal/xerrors"
-	"github.com/garrettladley/thoop/internal/xhttp"
 	"github.com/garrettladley/thoop/internal/xslog"
+)
+
+const (
+	defaultNotificationsLimit = 100
+	maxNotificationsLimit     = 1000
 )
 
 type Notifications struct {
@@ -22,37 +24,30 @@ func NewNotifications(service notification.Service) *Notifications {
 	return &Notifications{service: service}
 }
 
-// HandlePoll handles GET /api/notifications requests.
-// Query params: cursor (int64 id, default 0), limit (int32, default 100)
-func (h *Notifications) HandlePoll(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+// ListNotifications handles GET /api/notifications requests.
+func (h *Notifications) ListNotifications(ctx context.Context, request api.ListNotificationsRequestObject) (api.ListNotificationsResponseObject, error) {
 	logger := xslog.FromContext(ctx)
 
 	userID, ok := xcontext.GetWhoopUserID(ctx)
 	if !ok {
-		xerrors.WriteError(ctx, w, xerrors.Unauthorized(xerrors.WithMessage("missing user context")))
-		return
+		return nil, xerrors.Unauthorized(xerrors.WithMessage("missing user context")) //nolint:wrapcheck // constructs our own error, nothing to wrap
 	}
 
+	// the generated server parses the params but does not enforce their ranges
 	var cursor int64
-	if cursorStr := r.URL.Query().Get("cursor"); cursorStr != "" {
-		var err error
-		cursor, err = strconv.ParseInt(cursorStr, 10, 64)
-		if err != nil || cursor < 0 {
-			xerrors.WriteError(ctx, w, xerrors.BadRequest(xerrors.WithMessage("invalid cursor parameter (expected non-negative integer)")))
-			return
-		}
+	if request.Params.Cursor != nil {
+		cursor = *request.Params.Cursor
+	}
+	if cursor < 0 {
+		return nil, errInvalidCursor()
 	}
 
-	const defaultLimit = 100
-	limit := int32(defaultLimit)
-	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
-		l, err := strconv.ParseInt(limitStr, 10, 32)
-		if err != nil || l <= 0 || l > 1000 {
-			xerrors.WriteError(ctx, w, xerrors.BadRequest(xerrors.WithMessage("invalid limit parameter (must be 1-1000)")))
-			return
-		}
-		limit = int32(l)
+	limit := int32(defaultNotificationsLimit)
+	if request.Params.Limit != nil {
+		limit = *request.Params.Limit
+	}
+	if limit <= 0 || limit > maxNotificationsLimit {
+		return nil, errInvalidLimit()
 	}
 
 	result, err := h.service.GetUnacked(ctx, userID, cursor, limit)
@@ -61,8 +56,7 @@ func (h *Notifications) HandlePoll(w http.ResponseWriter, r *http.Request) {
 			xslog.Error(err),
 			xslog.UserID(userID),
 		)
-		xerrors.WriteError(ctx, w, xerrors.Internal(xerrors.WithMessage("failed to fetch notifications"), xerrors.WithCause(err)))
-		return
+		return nil, xerrors.Internal(xerrors.WithMessage("failed to fetch notifications"), xerrors.WithCause(err)) //nolint:wrapcheck // constructs our own error, nothing to wrap
 	}
 
 	logger.DebugContext(ctx, "fetched notifications",
@@ -70,57 +64,61 @@ func (h *Notifications) HandlePoll(w http.ResponseWriter, r *http.Request) {
 		xslog.Count(len(result.Notifications)),
 	)
 
-	xhttp.WriteOK(w, result)
+	return api.ListNotifications200JSONResponse{
+		Notifications: toAPINotifications(result.Notifications),
+	}, nil
 }
 
-type acknowledgeRequest struct {
-	TraceIDs []string `json:"trace_ids"`
-}
-
-var _ validator.Validator = (*acknowledgeRequest)(nil)
-
-func (r *acknowledgeRequest) Validate() map[string]string {
-	if len(r.TraceIDs) == 0 {
-		return map[string]string{"trace_ids": "array cannot be empty"}
-	}
-	return nil
-}
-
-// HandleAcknowledge handles POST /api/notifications/ack requests.
-func (h *Notifications) HandleAcknowledge(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+// AckNotifications handles POST /api/notifications/ack requests.
+func (h *Notifications) AckNotifications(ctx context.Context, request api.AckNotificationsRequestObject) (api.AckNotificationsResponseObject, error) {
 	logger := xslog.FromContext(ctx)
 
 	userID, ok := xcontext.GetWhoopUserID(ctx)
 	if !ok {
-		xerrors.WriteError(ctx, w, xerrors.Unauthorized(xerrors.WithMessage("missing user context")))
-		return
+		return nil, xerrors.Unauthorized(xerrors.WithMessage("missing user context")) //nolint:wrapcheck // constructs our own error, nothing to wrap
 	}
 
-	var req acknowledgeRequest
-	if err := go_json.NewDecoder(r.Body).Decode(&req); err != nil {
-		xerrors.WriteError(ctx, w, xerrors.BadRequest(xerrors.WithMessage("invalid JSON body")))
-		return
+	traceIDs := request.Body.TraceIds
+	if len(traceIDs) == 0 {
+		return nil, xerrors.Validation(map[string]string{"trace_ids": "array cannot be empty"}) //nolint:wrapcheck // constructs our own error, nothing to wrap
 	}
 
-	if xerr := validator.Validate(&req); xerr != nil {
-		xerrors.WriteError(ctx, w, xerr)
-		return
-	}
-
-	if err := h.service.Acknowledge(ctx, userID, req.TraceIDs); err != nil {
+	if err := h.service.Acknowledge(ctx, userID, traceIDs); err != nil {
 		logger.ErrorContext(ctx, "failed to acknowledge notifications",
 			xslog.Error(err),
 			xslog.UserID(userID),
 		)
-		xerrors.WriteError(ctx, w, xerrors.Internal(xerrors.WithMessage("failed to acknowledge notifications"), xerrors.WithCause(err)))
-		return
+		return nil, xerrors.Internal(xerrors.WithMessage("failed to acknowledge notifications"), xerrors.WithCause(err)) //nolint:wrapcheck // constructs our own error, nothing to wrap
 	}
 
 	logger.DebugContext(ctx, "acknowledged notifications",
 		xslog.UserID(userID),
-		xslog.Count(len(req.TraceIDs)),
+		xslog.Count(len(traceIDs)),
 	)
 
-	xhttp.WriteOK(w, map[string]string{"status": "ok"})
+	return api.AckNotifications200JSONResponse{Status: "ok"}, nil
+}
+
+func toAPINotifications(notifications []storage.Notification) []api.Notification {
+	// never nil, so an empty page encodes as [] rather than null
+	out := make([]api.Notification, 0, len(notifications))
+	for _, n := range notifications {
+		out = append(out, api.Notification{
+			ID:         n.ID,
+			TraceID:    n.TraceID,
+			EntityType: api.NotificationEntityType(n.EntityType),
+			EntityID:   n.EntityID,
+			Action:     api.NotificationAction(n.Action),
+			Timestamp:  n.Timestamp,
+		})
+	}
+	return out
+}
+
+func errInvalidCursor() *xerrors.Error {
+	return xerrors.BadRequest(xerrors.WithMessage("invalid cursor parameter (expected non-negative integer)"))
+}
+
+func errInvalidLimit() *xerrors.Error {
+	return xerrors.BadRequest(xerrors.WithMessage("invalid limit parameter (must be 1-1000)"))
 }
