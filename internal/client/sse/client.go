@@ -252,6 +252,7 @@ func (t *sseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("getting token: %w", err)
 	}
 
+	req = req.Clone(req.Context())
 	req.Header.Set("Authorization", "Bearer "+token.AccessToken)
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Cache-Control", "no-cache")
