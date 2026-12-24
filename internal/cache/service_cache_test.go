@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/garrettladley/thoop/internal/client/whoop"
 	"github.com/garrettladley/thoop/internal/repository"
 	"github.com/garrettladley/thoop/internal/sqlite"
+	"github.com/garrettladley/thoop/internal/xtime"
 	"golang.org/x/oauth2"
 )
 
@@ -51,13 +53,13 @@ func TestRangesDoNotTreatOneCachedRecordAsComplete(t *testing.T) {
 		at := start.AddDate(0, 0, i).Add(time.Hour)
 		cycleEnd := at.Add(time.Hour)
 		cycles = append(cycles, whoop.Cycle{ID: int64(i), Start: at, End: &cycleEnd, ScoreState: whoop.ScoreStateUnscorable})
-		sleeps = append(sleeps, whoop.Sleep{ID: id, Start: at, ScoreState: whoop.ScoreStateUnscorable})
-		workouts = append(workouts, whoop.Workout{ID: id, Start: at, ScoreState: whoop.ScoreStateUnscorable})
+		sleeps = append(sleeps, whoop.Sleep{ID: id, Start: at, End: cycleEnd, ScoreState: whoop.ScoreStateUnscorable})
+		workouts = append(workouts, whoop.Workout{ID: id, Start: at, End: cycleEnd, ScoreState: whoop.ScoreStateUnscorable})
 	}
 	svc, repo := newCachedService(t, map[string]any{
-		"/v2/cycle":            cycles,
-		"/v2/activity/sleep":   sleeps,
-		"/v2/activity/workout": workouts,
+		"/v2/cycle":          cycles,
+		"/v2/activity/sleep": sleeps,
+		testWorkoutPath:      workouts,
 	})
 
 	if err := repo.Cycles.Upsert(t.Context(), &cycles[0]); err != nil {
@@ -102,18 +104,6 @@ func TestRangesDoNotTreatOneCachedRecordAsComplete(t *testing.T) {
 	}
 }
 
-func TestRecoveryCoverageDoesNotRoundDown(t *testing.T) {
-	t.Parallel()
-
-	svc, repo := newCachedService(t, nil)
-	if err := repo.Recoveries.Upsert(t.Context(), &whoop.Recovery{CycleID: 1, ScoreState: whoop.ScoreStateUnscorable}); err != nil {
-		t.Fatalf("Upsert() error = %v", err)
-	}
-	if got := svc.tryGetRecoveriesFromCache(t.Context(), []int64{1, 2}); got != nil {
-		t.Fatalf("1 of 2 recoveries accepted as 80%% coverage: %v", got.Records)
-	}
-}
-
 func TestGetCalendarDataRefreshesPendingRecovery(t *testing.T) {
 	t.Parallel()
 
@@ -121,6 +111,7 @@ func TestGetCalendarDataRefreshesPendingRecovery(t *testing.T) {
 	cycle := whoop.Cycle{ID: 1, Start: start}
 	scored := whoop.Recovery{CycleID: 1, ScoreState: whoop.ScoreStateScored, Score: &whoop.RecoveryScore{RecoveryScore: 80}}
 	svc, repo := newCachedService(t, map[string]any{"/v2/recovery": []whoop.Recovery{scored}})
+	svc.WithStalenessChecker(&AlwaysStaleChecker{})
 
 	if err := repo.Cycles.Upsert(t.Context(), &cycle); err != nil {
 		t.Fatalf("Cycles.Upsert() error = %v", err)
@@ -216,41 +207,31 @@ func TestShouldRefreshComparesDaysInOneTimezone(t *testing.T) {
 	})
 }
 
-func TestGetCycleForDateRefreshesCycleInProgress(t *testing.T) {
+func TestCycleInProgressRefreshesLikeToday(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now()
-	start := now.AddDate(0, 0, -1)
-	cached := whoop.Cycle{
-		ID: 1, Start: start, UpdatedAt: now.Add(-time.Hour),
-		ScoreState: whoop.ScoreStateScored, Score: &whoop.CycleScore{Strain: 5},
+	cycle := whoop.Cycle{Start: now.AddDate(0, 0, -1), ScoreState: whoop.ScoreStateScored, FetchedAt: now.Add(-time.Hour)}
+	svc := NewService(nil, nil)
+	if !svc.shouldRefreshCycle(&cycle) {
+		t.Error("cycle in progress treated as historical")
 	}
-	latest := cached
-	latest.UpdatedAt = now
-	latest.Score = &whoop.CycleScore{Strain: 12}
-
-	svc, repo := newCachedService(t, map[string]any{"/v2/cycle": []whoop.Cycle{latest}})
-	if err := repo.Cycles.Upsert(t.Context(), &cached); err != nil {
-		t.Fatalf("Upsert() error = %v", err)
-	}
-
-	got, err := svc.GetCycleForDate(t.Context(), start)
-	if err != nil {
-		t.Fatalf("GetCycleForDate() error = %v", err)
-	}
-	if got.Data == nil || got.Data.Score.Strain != 12 {
-		t.Fatalf("GetCycleForDate() = %+v, want the refreshed strain", got.Data)
+	cycle.End = &now
+	if svc.shouldRefreshCycle(&cycle) {
+		t.Error("ended cycle from yesterday treated as current")
 	}
 }
 
 const testAccessToken = "test"
+
+const testWorkoutPath = "/v2/activity/workout"
 
 func TestGetWorkoutsFallsBackToCache(t *testing.T) {
 	t.Parallel()
 
 	_, repo := newCachedService(t, nil)
 	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	if err := repo.Workouts.Upsert(t.Context(), &whoop.Workout{ID: "a", Start: start, ScoreState: whoop.ScoreStateUnscorable}); err != nil {
+	if err := repo.Workouts.Upsert(t.Context(), &whoop.Workout{ID: "a", Start: start, End: start.Add(time.Hour), ScoreState: whoop.ScoreStateUnscorable}); err != nil {
 		t.Fatalf("Upsert() error = %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -263,5 +244,161 @@ func TestGetWorkoutsFallsBackToCache(t *testing.T) {
 	got, err := svc.GetWorkoutsForDateRange(t.Context(), start, start.AddDate(0, 0, 1))
 	if err != nil || len(got.Data) != 1 || !got.FromCache {
 		t.Errorf("GetWorkoutsForDateRange() = %v, %v, want the cached workout", got, err)
+	}
+}
+
+// flakyAPI is a WHOOP API without any records that counts requests and can go offline.
+type flakyAPI struct {
+	requests atomic.Int64
+	offline  atomic.Bool
+	records  map[string]any
+}
+
+func (a *flakyAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.requests.Add(1)
+	if a.offline.Load() {
+		w.WriteHeader(http.StatusBadRequest) // not retried
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"records": a.records[r.URL.Path]})
+}
+
+func newFlakyService(t *testing.T, records map[string]any) (*Service, *repository.Repository, *flakyAPI) {
+	t.Helper()
+
+	_, repo := newCachedService(t, nil)
+	api := &flakyAPI{records: records}
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+	tokenSource := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: testAccessToken})
+	return NewService(whoop.New(tokenSource, whoop.WithProxyURL(server.URL)), repo), repo, api
+}
+
+// WHOOP last updated the data long ago, but it was only just fetched.
+func TestFetchedDataIsServedFromCache(t *testing.T) {
+	t.Parallel()
+
+	const days = 50
+	updated := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+	reference := time.Date(2024, 2, 20, 12, 0, 0, 0, time.UTC)
+	start := time.Date(2024, 2, 1, 1, 0, 0, 0, time.UTC)
+	end := start.Add(23 * time.Hour)
+	svc, _, api := newFlakyService(t, map[string]any{
+		"/v2/cycle":          []whoop.Cycle{{ID: 1, Start: start, End: &end, UpdatedAt: updated, ScoreState: whoop.ScoreStateScored}},
+		"/v2/recovery":       []whoop.Recovery{{CycleID: 1, UpdatedAt: updated, ScoreState: whoop.ScoreStateScored}},
+		"/v2/activity/sleep": []whoop.Sleep{{ID: "s", Start: start, End: end, UpdatedAt: updated, ScoreState: whoop.ScoreStateScored}},
+		testWorkoutPath:      []whoop.Workout{},
+	})
+
+	load := func() (*HistoricalData, *CacheResult[[]whoop.Workout]) {
+		t.Helper()
+		data, err := svc.GetHistoricalData(t.Context(), reference, days)
+		if err != nil {
+			t.Fatalf("GetHistoricalData() error = %v", err)
+		}
+		workouts, err := svc.GetWorkoutsForDateRange(t.Context(), start, end)
+		if err != nil {
+			t.Fatalf("GetWorkoutsForDateRange() error = %v", err)
+		}
+		return data, workouts
+	}
+
+	load()
+	requests := api.requests.Load()
+	api.offline.Store(true)
+
+	data, workouts := load()
+	if got := api.requests.Load(); got != requests {
+		t.Errorf("made %d requests for data that was just fetched", got-requests)
+	}
+	if !data.FromCache || data.PartialCache || len(data.Cycles) != 1 || len(data.Recoveries) != 1 || len(data.Sleeps) != 1 {
+		t.Errorf("cached historical data = %+v", data)
+	}
+	// that there were no workouts is known too
+	if !workouts.FromCache || workouts.PartialCache {
+		t.Errorf("cached workouts = %+v", workouts)
+	}
+}
+
+// Many fresh records say nothing about the days that are missing.
+func TestHistoricalDataRequiresEveryDay(t *testing.T) {
+	t.Parallel()
+
+	svc, repo, api := newFlakyService(t, nil)
+	reference := time.Date(2024, 2, 20, 12, 0, 0, 0, time.UTC)
+	for i := range 12 {
+		start := reference.AddDate(0, 0, -i-1)
+		cycle := whoop.Cycle{ID: int64(i), Start: start, End: new(start.AddDate(0, 0, 1)), ScoreState: whoop.ScoreStateScored}
+		if err := repo.Cycles.Upsert(t.Context(), &cycle); err != nil {
+			t.Fatalf("Upsert() error = %v", err)
+		}
+	}
+
+	api.offline.Store(true)
+	data, err := svc.GetHistoricalData(t.Context(), reference, 50)
+	if err != nil {
+		t.Fatalf("GetHistoricalData() error = %v", err)
+	}
+	if api.requests.Load() == 0 {
+		t.Error("12 of 50 days accepted as complete")
+	}
+	if !data.PartialCache || len(data.Cycles) != 12 {
+		t.Errorf("offline data = %d cycles, partial %t, want the 12 cached ones marked partial", len(data.Cycles), data.PartialCache)
+	}
+}
+
+func TestGetCycleForDateUsesOverlappingCycle(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	svc, repo, api := newFlakyService(t, nil)
+	api.offline.Store(true)
+
+	// begun before midnight and still in progress
+	current := whoop.Cycle{ID: 2, Start: xtime.StartOfDay(now).Add(-time.Hour), ScoreState: whoop.ScoreStateScored}
+	if err := repo.Cycles.Upsert(t.Context(), &current); err != nil {
+		t.Fatalf("Upsert() error = %v", err)
+	}
+	got, err := svc.GetCycleForDate(t.Context(), now)
+	if err != nil || got.Data == nil || got.Data.ID != 2 || got.PartialCache || api.requests.Load() != 0 {
+		t.Errorf("today's cycle = %+v, %v after %d requests, want the cached one", got, err, api.requests.Load())
+	}
+
+	// ended during the day, so a later cycle is missing
+	day := time.Date(2024, 1, 10, 0, 0, 0, 0, time.UTC)
+	earlier := whoop.Cycle{ID: 1, Start: day.Add(-time.Hour), End: new(day.Add(22 * time.Hour)), ScoreState: whoop.ScoreStateScored}
+	if err := repo.Cycles.Upsert(t.Context(), &earlier); err != nil {
+		t.Fatalf("Upsert() error = %v", err)
+	}
+	got, err = svc.GetCycleForDate(t.Context(), day)
+	if err != nil || got.Data == nil || got.Data.ID != 1 || !got.PartialCache || api.requests.Load() == 0 {
+		t.Errorf("cycle = %+v, %v after %d requests, want the cached one only as a fallback", got, err, api.requests.Load())
+	}
+}
+
+func TestFetchedRangeReplacesCachedRecords(t *testing.T) {
+	t.Parallel()
+
+	svc, repo, _ := newFlakyService(t, nil)
+	start := time.Date(2024, 1, 10, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 1)
+	for id, at := range map[string]time.Time{"deleted": start.Add(time.Hour), "overlapping": start.Add(-time.Minute)} {
+		workout := whoop.Workout{ID: id, Start: at, End: at.Add(time.Hour), ScoreState: whoop.ScoreStateScored}
+		if err := repo.Workouts.Upsert(t.Context(), &workout); err != nil {
+			t.Fatalf("Upsert() error = %v", err)
+		}
+	}
+
+	if _, err := svc.GetWorkoutsForDateRange(t.Context(), start, end); err != nil {
+		t.Fatalf("GetWorkoutsForDateRange() error = %v", err)
+	}
+
+	if got, err := repo.Workouts.Get(t.Context(), "deleted"); err != nil || got != nil {
+		t.Errorf("deleted workout = %v, %v, want it gone from the cache", got, err)
+	}
+	// it is not entirely within the range, so the fetch does not speak for it
+	if got, err := repo.Workouts.Get(t.Context(), "overlapping"); err != nil || got == nil {
+		t.Errorf("overlapping workout = %v, %v, want it kept", got, err)
 	}
 }

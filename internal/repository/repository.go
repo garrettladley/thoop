@@ -9,20 +9,22 @@ import (
 )
 
 type Repository struct {
-	SyncState  SyncStateRepository
-	Cycles     CycleRepository
-	Recoveries RecoveryRepository
-	Sleeps     SleepRepository
-	Workouts   WorkoutRepository
+	SyncState     SyncStateRepository
+	Cycles        CycleRepository
+	Recoveries    RecoveryRepository
+	Sleeps        SleepRepository
+	Workouts      WorkoutRepository
+	FetchedRanges FetchedRangeRepository
 }
 
 func New(q litesqlc.Querier) *Repository {
 	return &Repository{
-		SyncState:  &syncStateRepo{q: q},
-		Cycles:     &cycleRepo{q: q},
-		Recoveries: &recoveryRepo{q: q},
-		Sleeps:     &sleepRepo{q: q},
-		Workouts:   &workoutRepo{q: q},
+		SyncState:     &syncStateRepo{q: q},
+		Cycles:        &cycleRepo{q: q},
+		Recoveries:    &recoveryRepo{q: q},
+		Sleeps:        &sleepRepo{q: q},
+		Workouts:      &workoutRepo{q: q},
+		FetchedRanges: &fetchedRangeRepo{q: q},
 	}
 }
 
@@ -38,8 +40,10 @@ type CursorResult[T any] struct {
 
 const DefaultPageSize = 50
 
-// Times are stored as text and compared lexically by SQLite, so every start time
-// that is written or used as a range bound must be in UTC.
+// Times are stored as text and compared lexically by SQLite, so every start and
+// end time that is written or used as a range bound must be in UTC.
+//
+// Like the API, date ranges include every record that overlaps them.
 
 // trimPage drops the look-ahead row from a full page. The cursor is a start time and
 // is exclusive, so rows sharing the look-ahead row's start are left for the next page.
@@ -79,6 +83,7 @@ type CycleRepository interface {
 	GetLatest(ctx context.Context, limit int) ([]whoop.Cycle, error)
 	GetByDateRange(ctx context.Context, start, end time.Time, cursor *CursorParams) (*CursorResult[whoop.Cycle], error)
 	GetPending(ctx context.Context) ([]whoop.Cycle, error)
+	Delete(ctx context.Context, id int64) error
 }
 
 type RecoveryRepository interface {

@@ -10,7 +10,13 @@ import (
 )
 
 type Querier interface {
+	DeleteAllCycles(ctx context.Context) error
+	DeleteAllFetchedRanges(ctx context.Context) error
+	DeleteAllRecoveries(ctx context.Context) error
+	DeleteAllSleeps(ctx context.Context) error
+	DeleteAllWorkouts(ctx context.Context) error
 	DeleteCycle(ctx context.Context, id int64) error
+	DeleteFetchedRangesBefore(ctx context.Context, fetchedBefore time.Time) error
 	DeleteRecovery(ctx context.Context, cycleID int64) error
 	DeleteRecoveryBySleepID(ctx context.Context, sleepID string) error
 	DeleteSleep(ctx context.Context, id string) error
@@ -20,6 +26,7 @@ type Querier interface {
 	GetCycleByDate(ctx context.Context, arg GetCycleByDateParams) (Cycle, error)
 	GetCyclesByDateRange(ctx context.Context, arg GetCyclesByDateRangeParams) ([]Cycle, error)
 	GetCyclesByDateRangeCursor(ctx context.Context, arg GetCyclesByDateRangeCursorParams) ([]Cycle, error)
+	GetFetchedRanges(ctx context.Context, arg GetFetchedRangesParams) ([]FetchedRange, error)
 	GetLastNotificationPoll(ctx context.Context) (*time.Time, error)
 	GetLatestCycles(ctx context.Context, limit int64) ([]Cycle, error)
 	GetNapsByCycleID(ctx context.Context, cycleID int64) ([]Sleep, error)
@@ -41,6 +48,7 @@ type Querier interface {
 	UpdateLastFullSync(ctx context.Context, lastFullSync *time.Time) error
 	UpdateLastNotificationPoll(ctx context.Context, lastNotificationPoll *time.Time) error
 	UpsertCycle(ctx context.Context, arg UpsertCycleParams) error
+	UpsertFetchedRange(ctx context.Context, arg UpsertFetchedRangeParams) error
 	UpsertRecovery(ctx context.Context, arg UpsertRecoveryParams) error
 	UpsertSleep(ctx context.Context, arg UpsertSleepParams) error
 	UpsertSyncState(ctx context.Context, arg UpsertSyncStateParams) error

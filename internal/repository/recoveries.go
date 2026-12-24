@@ -91,6 +91,7 @@ func (r *recoveryRepo) toDomain(row litesqlc.Recovery) (*whoop.Recovery, error) 
 		CreatedAt:  row.CreatedAt,
 		UpdatedAt:  row.UpdatedAt,
 		ScoreState: whoop.ScoreState(row.ScoreState),
+		FetchedAt:  row.FetchedAt,
 	}
 
 	if row.ScoreJson != nil {

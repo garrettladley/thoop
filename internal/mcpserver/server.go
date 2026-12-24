@@ -219,7 +219,7 @@ func (s *Server) getLatestMetrics(ctx context.Context, _ *mcp.CallToolRequest, _
 		// still report the rest, which may be cached
 		summary["workout_error"] = workoutsErr.Error()
 	}
-	return textResult(singleEnvelope(summary, s.cacheEnvelopeOptions(data.FromCache && workouts.FromCache, data.FromCache != workouts.FromCache))), nil, nil
+	return textResult(singleEnvelope(summary, s.cacheEnvelopeOptions(data.FromCache && workouts.FromCache, data.PartialCache || workouts.PartialCache))), nil, nil
 }
 
 func (s *Server) getCycle(ctx context.Context, _ *mcp.CallToolRequest, input dateInput) (*mcp.CallToolResult, any, error) {
@@ -235,7 +235,7 @@ func (s *Server) getCycle(ctx context.Context, _ *mcp.CallToolRequest, input dat
 	if result.Data != nil {
 		cycle = mapCycles([]whoop.Cycle{*result.Data})[0]
 	}
-	return textResult(singleEnvelope(cycle, s.cacheEnvelopeOptions(result.FromCache, false))), nil, nil
+	return textResult(singleEnvelope(cycle, s.cacheEnvelopeOptions(result.FromCache, result.PartialCache))), nil, nil
 }
 
 func (s *Server) getRecovery(ctx context.Context, _ *mcp.CallToolRequest, input cycleOrDateInput) (*mcp.CallToolResult, any, error) {
@@ -251,7 +251,7 @@ func (s *Server) getRecovery(ctx context.Context, _ *mcp.CallToolRequest, input 
 	if result.Data != nil {
 		recovery = mapRecoveries([]whoop.Recovery{*result.Data})[0]
 	}
-	return textResult(singleEnvelope(recovery, s.cacheEnvelopeOptions(result.FromCache, false))), nil, nil
+	return textResult(singleEnvelope(recovery, s.cacheEnvelopeOptions(result.FromCache, result.PartialCache))), nil, nil
 }
 
 func (s *Server) getSleep(ctx context.Context, _ *mcp.CallToolRequest, input cycleOrDateInput) (*mcp.CallToolResult, any, error) {
@@ -263,7 +263,7 @@ func (s *Server) getSleep(ctx context.Context, _ *mcp.CallToolRequest, input cyc
 	if err != nil {
 		return nil, nil, fmt.Errorf("get sleep for cycle: %w", err)
 	}
-	return textResult(singleEnvelope(mapSleepDetail(result.Data), s.cacheEnvelopeOptions(result.FromCache, false))), nil, nil
+	return textResult(singleEnvelope(mapSleepDetail(result.Data), s.cacheEnvelopeOptions(result.FromCache, result.PartialCache))), nil, nil
 }
 
 func (s *Server) listCycles(ctx context.Context, _ *mcp.CallToolRequest, input rangeInput) (*mcp.CallToolResult, any, error) {
@@ -316,8 +316,7 @@ func (s *Server) listWorkouts(ctx context.Context, _ *mcp.CallToolRequest, input
 	if err != nil {
 		return nil, nil, fmt.Errorf("get workouts for date range: %w", err)
 	}
-	// cached workouts are a fallback that may be missing some
-	opts := s.cacheEnvelopeOptions(result.FromCache, result.FromCache).withNextCall("list_workouts", input.nextArgs())
+	opts := s.cacheEnvelopeOptions(result.FromCache, result.PartialCache).withNextCall("list_workouts", input.nextArgs())
 	return textResult(textEnvelope(mapWorkouts(result.Data), input.PageInput, opts)), nil, nil
 }
 

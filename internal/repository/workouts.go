@@ -33,7 +33,7 @@ func (r *workoutRepo) Upsert(ctx context.Context, workout *whoop.Workout) error 
 		CreatedAt:      workout.CreatedAt,
 		UpdatedAt:      workout.UpdatedAt,
 		Start:          workout.Start.UTC(),
-		End:            workout.End,
+		End:            workout.End.UTC(),
 		TimezoneOffset: workout.TimezoneOffset,
 		SportName:      workout.SportName,
 		ScoreState:     string(workout.ScoreState),
@@ -127,6 +127,7 @@ func (r *workoutRepo) toDomain(row litesqlc.Workout) (*whoop.Workout, error) {
 		TimezoneOffset: row.TimezoneOffset,
 		SportName:      row.SportName,
 		ScoreState:     whoop.ScoreState(row.ScoreState),
+		FetchedAt:      row.FetchedAt,
 	}
 
 	if row.ScoreJson != nil {

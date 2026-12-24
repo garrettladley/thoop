@@ -1,9 +1,14 @@
 package xsync
 
 import (
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/oauth2"
 
 	"github.com/garrettladley/thoop/internal/client/whoop"
 	"github.com/garrettladley/thoop/internal/repository"
@@ -29,7 +34,17 @@ func TestProcessDeletesRecoveryAfterItsSleep(t *testing.T) {
 		t.Fatalf("Recoveries.Upsert() error = %v", err)
 	}
 
-	processor := NewNotificationProcessor(nil, repo, slog.New(slog.DiscardHandler))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/cycle" {
+			t.Errorf("unexpected request for %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"records":[{"id":2,"start":"2024-01-01T00:00:00Z"}]}`)
+	}))
+	defer server.Close()
+	client := whoop.New(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "a"}), whoop.WithProxyURL(server.URL))
+
+	processor := NewNotificationProcessor(client, repo, slog.New(slog.DiscardHandler))
 	for _, entityType := range []storage.EntityType{storage.EntityTypeSleep, storage.EntityTypeRecovery} {
 		result := processor.Process(t.Context(), storage.Notification{
 			EntityType: entityType,
@@ -47,5 +62,10 @@ func TestProcessDeletesRecoveryAfterItsSleep(t *testing.T) {
 	}
 	if recovery != nil {
 		t.Fatal("recovery still cached after its delete notification")
+	}
+
+	// cycles have no notifications, so the others refresh the current one
+	if cycle, err := repo.Cycles.Get(t.Context(), 2); err != nil || cycle == nil {
+		t.Fatalf("Cycles.Get() = %v, %v, want the current cycle", cycle, err)
 	}
 }

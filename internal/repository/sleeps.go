@@ -40,7 +40,7 @@ func (r *sleepRepo) Upsert(ctx context.Context, sleep *whoop.Sleep) error {
 		CreatedAt:      sleep.CreatedAt,
 		UpdatedAt:      sleep.UpdatedAt,
 		Start:          sleep.Start.UTC(),
-		End:            sleep.End,
+		End:            sleep.End.UTC(),
 		TimezoneOffset: sleep.TimezoneOffset,
 		Nap:            nap,
 		ScoreState:     string(sleep.ScoreState),
@@ -146,6 +146,7 @@ func (r *sleepRepo) toDomain(row litesqlc.Sleep) (*whoop.Sleep, error) {
 		TimezoneOffset: row.TimezoneOffset,
 		Nap:            row.Nap == 1,
 		ScoreState:     whoop.ScoreState(row.ScoreState),
+		FetchedAt:      row.FetchedAt,
 	}
 
 	if row.ScoreJson != nil {

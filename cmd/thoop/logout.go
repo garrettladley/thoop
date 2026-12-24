@@ -11,13 +11,14 @@ import (
 	"github.com/garrettladley/thoop/internal/keyring"
 	"github.com/garrettladley/thoop/internal/oauth"
 	"github.com/garrettladley/thoop/internal/paths"
+	"github.com/garrettladley/thoop/internal/repository"
 	"github.com/garrettladley/thoop/internal/sqlite"
 )
 
 func logoutCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
-		Short: "Log out and clear all stored credentials",
+		Short: "Log out and clear all stored credentials and cached data",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runLogout(cmd.Context())
 		},
@@ -56,6 +57,11 @@ func runLogout(ctx context.Context) error {
 	// delete token metadata from SQLite
 	if err := db.DeleteTokenMetadata(ctx); err != nil {
 		return fmt.Errorf("failed to delete token metadata: %w", err)
+	}
+
+	// the next login may be to another account
+	if err := repository.Clear(ctx, db); err != nil {
+		return fmt.Errorf("failed to delete cached data: %w", err)
 	}
 
 	if keyringErr != nil {

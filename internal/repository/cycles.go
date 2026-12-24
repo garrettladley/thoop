@@ -27,13 +27,18 @@ func (r *cycleRepo) Upsert(ctx context.Context, cycle *whoop.Cycle) error {
 		scoreJSON = new(string(data))
 	}
 
+	var end *time.Time
+	if cycle.End != nil {
+		end = new(cycle.End.UTC())
+	}
+
 	err := r.q.UpsertCycle(ctx, litesqlc.UpsertCycleParams{
 		ID:             cycle.ID,
 		UserID:         cycle.UserID,
 		CreatedAt:      cycle.CreatedAt,
 		UpdatedAt:      cycle.UpdatedAt,
 		Start:          cycle.Start.UTC(),
-		End:            cycle.End,
+		End:            end,
 		TimezoneOffset: cycle.TimezoneOffset,
 		ScoreState:     string(cycle.ScoreState),
 		ScoreJson:      scoreJSON,
@@ -55,12 +60,14 @@ func (r *cycleRepo) Get(ctx context.Context, id int64) (*whoop.Cycle, error) {
 	return r.toDomain(row)
 }
 
+// GetByDate returns the latest cycle that overlaps date, like the API does. A cycle still
+// in progress is only known to last until it was fetched.
 func (r *cycleRepo) GetByDate(ctx context.Context, date time.Time) (*whoop.Cycle, error) {
 	dayStart := xtime.StartOfDay(date)
 	dayEnd := xtime.StartOfNextDay(date)
 
 	row, err := r.q.GetCycleByDate(ctx, litesqlc.GetCycleByDateParams{
-		DayStart: dayStart.UTC(),
+		DayStart: new(dayStart.UTC()),
 		DayEnd:   dayEnd.UTC(),
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -102,14 +109,14 @@ func (r *cycleRepo) GetByDateRange(ctx context.Context, start, end time.Time, cu
 
 	if cursor != nil && cursor.Cursor != nil {
 		rows, err = r.q.GetCyclesByDateRangeCursor(ctx, litesqlc.GetCyclesByDateRangeCursorParams{
-			RangeStart: start.UTC(),
+			RangeStart: new(start.UTC()),
 			RangeEnd:   end.UTC(),
 			Cursor:     cursor.Cursor.UTC(),
 			Limit:      fetchLimit,
 		})
 	} else {
 		rows, err = r.q.GetCyclesByDateRange(ctx, litesqlc.GetCyclesByDateRangeParams{
-			RangeStart: start.UTC(),
+			RangeStart: new(start.UTC()),
 			RangeEnd:   end.UTC(),
 			Limit:      fetchLimit,
 		})
@@ -157,6 +164,7 @@ func (r *cycleRepo) toDomain(row litesqlc.Cycle) (*whoop.Cycle, error) {
 		End:            row.End,
 		TimezoneOffset: row.TimezoneOffset,
 		ScoreState:     whoop.ScoreState(row.ScoreState),
+		FetchedAt:      row.FetchedAt,
 	}
 
 	if row.ScoreJson != nil {
@@ -180,4 +188,12 @@ func (r *cycleRepo) toDomainSlice(rows []litesqlc.Cycle) ([]whoop.Cycle, error) 
 		cycles = append(cycles, *cycle)
 	}
 	return cycles, nil
+}
+
+func (r *cycleRepo) Delete(ctx context.Context, id int64) error {
+	err := r.q.DeleteCycle(ctx, id)
+	if err != nil {
+		return fmt.Errorf("%w", err)
+	}
+	return nil
 }

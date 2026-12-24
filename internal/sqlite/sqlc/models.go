@@ -21,6 +21,13 @@ type Cycle struct {
 	FetchedAt      time.Time  `json:"fetched_at"`
 }
 
+type FetchedRange struct {
+	Entity     string    `json:"entity"`
+	RangeStart time.Time `json:"range_start"`
+	RangeEnd   time.Time `json:"range_end"`
+	FetchedAt  time.Time `json:"fetched_at"`
+}
+
 type Recovery struct {
 	CycleID    int64     `json:"cycle_id"`
 	SleepID    string    `json:"sleep_id"`

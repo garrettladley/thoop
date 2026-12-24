@@ -11,6 +11,15 @@ import (
 	"time"
 )
 
+const deleteAllRecoveries = `-- name: DeleteAllRecoveries :exec
+DELETE FROM recoveries
+`
+
+func (q *Queries) DeleteAllRecoveries(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteAllRecoveries)
+	return err
+}
+
 const deleteRecovery = `-- name: DeleteRecovery :exec
 DELETE FROM recoveries WHERE cycle_id = ?
 `
