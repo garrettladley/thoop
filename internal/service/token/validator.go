@@ -122,7 +122,7 @@ func (v *Validator) validateWithWhoopAPI(ctx context.Context, token string, toke
 			retryAfter = time.Minute
 		}
 
-		return 0, xerrors.TooManyRequests(xerrors.WithRetryAfter(retryAfter), xerrors.WithReason(string(reason)))
+		return 0, xerrors.TooManyRequests(xerrors.WithRetryAfter(retryAfter), xerrors.WithReason(string(reason))) //nolint:wrapcheck // constructs our own error, nothing to wrap
 	}
 
 	tokenSource := &staticTokenSource{token: token}
@@ -130,8 +130,7 @@ func (v *Validator) validateWithWhoopAPI(ctx context.Context, token string, toke
 
 	profile, err := client.User.GetProfile(ctx)
 	if err != nil {
-		var apiErr *whoop.APIError
-		if errors.As(err, &apiErr) {
+		if apiErr, ok := errors.AsType[*whoop.APIError](err); ok {
 			if apiErr.StatusCode == http.StatusUnauthorized {
 				return 0, ErrInvalidToken
 			}

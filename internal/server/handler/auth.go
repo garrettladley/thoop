@@ -37,8 +37,7 @@ func (h *Auth) HandleAuthStart(w http.ResponseWriter, r *http.Request) {
 	result, err := h.service.StartAuth(ctx, req)
 	if err != nil {
 		// handle version error - redirect with version info
-		var verr *auth.VersionError
-		if errors.As(err, &verr) {
+		if verr, ok := errors.AsType[*auth.VersionError](err); ok {
 			redirectWithError(w, r, localPort,
 				oauth.ErrorCodeIncompatibleVersion,
 				verr.Error(),
@@ -127,8 +126,7 @@ func (h *Auth) HandleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	result, err := h.service.HandleCallback(ctx, req)
 	if err != nil {
 		// handle AuthError - redirect with error info
-		var authErr *auth.AuthError
-		if errors.As(err, &authErr) {
+		if authErr, ok := errors.AsType[*auth.AuthError](err); ok {
 			redirectWithError(w, r, authErr.LocalPort,
 				oauth.ErrorCode(authErr.ErrorCode),
 				authErr.ErrorDesc,

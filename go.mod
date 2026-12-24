@@ -1,16 +1,12 @@
 module github.com/garrettladley/thoop
 
-go 1.26
-
-require (
-	github.com/caarlos0/env/v11 v11.3.1
-	golang.org/x/oauth2 v0.35.0
-)
+go 1.27
 
 require (
 	charm.land/bubbletea/v2 v2.0.0-rc.2
 	charm.land/lipgloss/v2 v2.0.0-beta.3.0.20251106193318-19329a3e8410
 	github.com/a-h/templ v0.3.865
+	github.com/caarlos0/env/v11 v11.3.1
 	github.com/charmbracelet/fang v0.4.4
 	github.com/exrook/drawille-go v0.0.0-20180117021400-68d036fca70a
 	github.com/goccy/go-json v0.10.5
@@ -22,6 +18,7 @@ require (
 	github.com/redis/go-redis/v9 v9.17.2
 	github.com/spf13/cobra v1.10.2
 	github.com/zalando/go-keyring v0.2.6
+	golang.org/x/oauth2 v0.35.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.42.2
 )
