@@ -26,6 +26,14 @@ type ProxyTokenSource struct {
 	api     *api.ClientWithResponses
 	mu      sync.Mutex
 	token   *oauth2.Token
+	unsaved *unsavedToken
+}
+
+// unsavedToken is a refreshed token that could not be stored. The refresh revoked the
+// stored one, so it is kept to be stored later unless the stored one is replaced first.
+type unsavedToken struct {
+	token          *oauth2.Token
+	replacesExpiry time.Time
 }
 
 func NewProxyTokenSource(serverURL string, querier litesqlc.Querier, kr keyring.Store) *ProxyTokenSource {
@@ -40,34 +48,81 @@ func (s *ProxyTokenSource) Token() (*oauth2.Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.token != nil && s.token.Valid() {
-		return s.token, nil
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	token, err := s.loadCredentials(ctx)
+	token, err := s.currentToken(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	if token.Valid() {
-		s.token = token
 		return token, nil
 	}
 
+	return s.refresh(ctx, token)
+}
+
+// currentToken returns the cached token, or the stored credentials when the
+// cached token is invalid or no longer the stored one: another thoop process
+// refreshing, logging in or logging out revokes it. s.mu must be held.
+func (s *ProxyTokenSource) currentToken(ctx context.Context) (*oauth2.Token, error) {
+	if s.unsaved != nil {
+		if err := s.retrySave(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	if s.token.Valid() {
+		metadata, err := s.querier.GetTokenMetadata(ctx)
+		if (err == nil && metadata.Expiry.Equal(s.token.Expiry)) || (err != nil && !errors.Is(err, sql.ErrNoRows)) {
+			return s.token, nil
+		}
+	}
+
+	s.token = nil
+	token, err := s.loadCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.token = token
+	return token, nil
+}
+
+// retrySave stores the unsaved token, or drops it if the credentials it replaces are
+// no longer the stored ones, as after a login or logout. s.mu must be held.
+func (s *ProxyTokenSource) retrySave(ctx context.Context) error {
+	metadata, err := s.querier.GetTokenMetadata(ctx)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("failed to load token metadata: %w", err)
+	}
+	if err == nil && metadata.Expiry.Equal(s.unsaved.replacesExpiry) {
+		if err := s.saveCredentials(ctx, s.unsaved.token); err != nil {
+			return fmt.Errorf("failed to save refreshed token: %w", err)
+		}
+		s.token = s.unsaved.token
+	}
+	s.unsaved = nil
+	return nil
+}
+
+// refresh exchanges and stores the token via the proxy. s.mu must be held.
+func (s *ProxyTokenSource) refresh(ctx context.Context, token *oauth2.Token) (*oauth2.Token, error) {
 	if token.RefreshToken == "" {
 		return nil, ErrTokenExpired
 	}
 
-	// refresh via proxy
 	newToken, err := s.refreshViaProxy(ctx, token.RefreshToken)
 	if err != nil {
 		return nil, fmt.Errorf("failed to refresh token: %w", err)
 	}
+	if newToken.RefreshToken == "" {
+		newToken.RefreshToken = token.RefreshToken
+	}
 
+	s.token = nil // revoked by the refresh
 	if err := s.saveCredentials(ctx, newToken); err != nil {
+		s.unsaved = &unsavedToken{token: newToken, replacesExpiry: token.Expiry}
 		return nil, fmt.Errorf("failed to save refreshed token: %w", err)
 	}
 
@@ -120,7 +175,7 @@ func (s *ProxyTokenSource) saveCredentials(ctx context.Context, token *oauth2.To
 
 	params := litesqlc.UpsertTokenMetadataParams{
 		TokenType: tokenType,
-		Expiry:    token.Expiry,
+		Expiry:    token.Expiry.UTC(), // SQLite cannot read back every zone
 	}
 	if err := s.querier.UpsertTokenMetadata(ctx, params); err != nil {
 		return fmt.Errorf("failed to save token metadata: %w", err)
@@ -180,16 +235,25 @@ func (s *ProxyTokenSource) ExpiresWithin(ctx context.Context, d time.Duration) (
 	return time.Until(metadata.Expiry) <= d, nil
 }
 
+// RefreshIfNeeded refreshes a token that expires within threshold, even if it
+// is still valid. It returns nil if no refresh was needed.
 func (s *ProxyTokenSource) RefreshIfNeeded(ctx context.Context, threshold time.Duration) (*oauth2.Token, error) {
-	expiresWithin, err := s.ExpiresWithin(ctx, threshold)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// cancelling mid-refresh would lose the rotated refresh token
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	token, err := s.currentToken(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !expiresWithin {
+	if time.Until(token.Expiry) > threshold || (token.Valid() && token.RefreshToken == "") {
 		return nil, nil
 	}
 
-	return s.Token()
+	return s.refresh(ctx, token)
 }
 
 func (s *ProxyTokenSource) GetAPIKey() (string, error) {

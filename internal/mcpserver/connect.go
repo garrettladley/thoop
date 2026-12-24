@@ -110,10 +110,16 @@ func ConnectClaudeCode(ctx context.Context) (ConnectResult, error) {
 	}
 
 	// #nosec G204 -- command and subcommands are fixed; data is generated MCP config JSON.
-	cmd := exec.CommandContext(ctx, "claude", "mcp", "add-json", mcpServerName, string(data))
+	cmd := exec.CommandContext(ctx, "claude", "mcp", "add-json", "--scope", "user", mcpServerName, string(data))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return ConnectResult{}, fmt.Errorf("claude CLI not found; install Claude Code or configure Claude Desktop with `thoop mcp connect claude-desktop`")
+		}
+		if strings.Contains(string(output), "already exists") {
+			return ConnectResult{
+				Target:  "claude-code",
+				Message: "Claude Code already has a thoop MCP server. Verify with `claude mcp get thoop`.",
+			}, nil
 		}
 		return ConnectResult{}, fmt.Errorf("run claude mcp add-json: %w: %s", err, strings.TrimSpace(string(output)))
 	}
@@ -218,19 +224,22 @@ func upsertCodexBlock(existing string) string {
 	lines := strings.Split(existing, "\n")
 	out := make([]string, 0, len(lines)+4)
 	for i := 0; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) != header {
+		if name, ok := tomlTableName(lines[i]); !ok || name != "mcp_servers."+mcpServerName {
 			out = append(out, lines[i])
 			continue
 		}
 		i++
 		for i < len(lines) {
-			trimmed := strings.TrimSpace(lines[i])
-			if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-				i--
+			if _, ok := tomlTableName(lines[i]); ok {
 				break
 			}
 			i++
 		}
+		// comments directly above the next table belong to it
+		for strings.HasPrefix(strings.TrimSpace(lines[i-1]), "#") {
+			i--
+		}
+		i--
 	}
 
 	updated := strings.TrimRight(strings.Join(out, "\n"), "\n")
@@ -239,6 +248,46 @@ func upsertCodexBlock(existing string) string {
 	}
 	updated += block
 	return updated
+}
+
+// tomlTableName returns the name of the table whose header is on line, without
+// spaces and quotes. Headers may be followed by a comment.
+func tomlTableName(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "[") {
+		return "", false
+	}
+	line = strings.TrimLeft(line, "[")
+	end := tomlHeaderEnd(line)
+	if end < 0 {
+		return "", false
+	}
+	name, rest := line[:end], line[end+1:]
+	rest = strings.TrimSpace(strings.TrimPrefix(rest, "]"))
+	if rest != "" && !strings.HasPrefix(rest, "#") {
+		return "", false
+	}
+	return strings.NewReplacer(" ", "", "\t", "", `"`, "", "'", "").Replace(name), true
+}
+
+// tomlHeaderEnd returns the index of the first "]" outside a quoted key, or -1.
+func tomlHeaderEnd(header string) int {
+	var quote byte
+	for i := 0; i < len(header); i++ {
+		switch c := header[i]; {
+		case quote == '"' && c == '\\':
+			i++ // escaped character
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == ']':
+			return i
+		}
+	}
+	return -1
 }
 
 func claudeDesktopConfigPath() (string, error) {
@@ -261,6 +310,9 @@ func claudeDesktopConfigPath() (string, error) {
 }
 
 func codexConfigPath() (string, error) {
+	if codexHome := os.Getenv("CODEX_HOME"); codexHome != "" {
+		return filepath.Join(codexHome, "config.toml"), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("get home directory: %w", err)

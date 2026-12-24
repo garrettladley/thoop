@@ -192,14 +192,22 @@ func runFlow(
 func startCallbackServer(ctx context.Context, handler callbackHandler, resultCh chan<- tokenResult) (*http.Server, string, error) {
 	mux := http.NewServeMux()
 
+	// only the first result is used; blocking on a repeated callback would stall shutdown
+	send := func(result tokenResult) {
+		select {
+		case resultCh <- result:
+		default:
+		}
+	}
+
 	mux.HandleFunc(callbackPath, func(w http.ResponseWriter, r *http.Request) {
 		token, apiKey, err := handler(w, r)
 		if err != nil {
-			resultCh <- tokenResult{err: err}
+			send(tokenResult{err: err})
 			return
 		}
 		_ = xtempl.Render(w, r, templates.Success())
-		resultCh <- tokenResult{token: token, apiKey: apiKey}
+		send(tokenResult{token: token, apiKey: apiKey})
 	})
 
 	lc := &net.ListenConfig{}
@@ -217,7 +225,7 @@ func startCallbackServer(ctx context.Context, handler callbackHandler, resultCh 
 
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			resultCh <- tokenResult{err: fmt.Errorf("server error: %w", err)}
+			send(tokenResult{err: fmt.Errorf("server error: %w", err)})
 		}
 	}()
 
@@ -303,7 +311,7 @@ func saveToken(ctx context.Context, querier litesqlc.Querier, kr keyring.Store, 
 
 	params := litesqlc.UpsertTokenMetadataParams{
 		TokenType: tokenType,
-		Expiry:    token.Expiry,
+		Expiry:    token.Expiry.UTC(), // SQLite cannot read back every zone
 	}
 
 	if err := querier.UpsertTokenMetadata(ctx, params); err != nil {

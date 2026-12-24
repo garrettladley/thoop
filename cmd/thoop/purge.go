@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -51,33 +49,33 @@ func runPurge(ctx context.Context, force bool) error {
 		fmt.Printf("  - Delete all data in %s\n", dir)
 		fmt.Print("\nAre you sure? [y/N]: ")
 
-		reader := bufio.NewReader(os.Stdin)
-		input, _ := reader.ReadString('\n')
-		input = strings.TrimSpace(strings.ToLower(input))
-
-		if input != "y" && input != "yes" {
+		if !confirm(ctx, os.Stdin) {
 			fmt.Println("Aborted.")
 			return nil
 		}
 	}
 
 	// revoke access before deleting credentials
+	outcome := "All local data has been deleted and WHOOP access revoked."
 	if err := revokeAccess(ctx); err != nil {
 		fmt.Printf("Warning: failed to revoke access: %v\n", err)
+		outcome = "All local data has been deleted. WHOOP access was not revoked."
 	}
 
-	// delete from keyring
+	// delete from keyring, reporting a failure once the rest is cleaned up
 	kr := keyring.NewOSKeyring()
-	if err := kr.DeleteAll(); err != nil {
-		fmt.Printf("Warning: failed to clear keyring: %v\n", err)
-	}
+	keyringErr := kr.DeleteAll()
 
 	// delete the entire thoop directory
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("failed to delete %s: %w", dir, err)
 	}
 
-	fmt.Println("All local data has been deleted and WHOOP access revoked.")
+	if keyringErr != nil {
+		return fmt.Errorf("failed to clear keyring: %w", keyringErr)
+	}
+
+	fmt.Println(outcome)
 	return nil
 }
 

@@ -129,7 +129,7 @@ func (s *DBTokenSource) saveCredentials(ctx context.Context, token *oauth2.Token
 
 	params := litesqlc.UpsertTokenMetadataParams{
 		TokenType: tokenType,
-		Expiry:    token.Expiry,
+		Expiry:    token.Expiry.UTC(), // SQLite cannot read back every zone
 	}
 	if err := s.querier.UpsertTokenMetadata(ctx, params); err != nil {
 		return fmt.Errorf("failed to save token metadata: %w", err)

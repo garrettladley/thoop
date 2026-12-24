@@ -50,14 +50,16 @@ func runLogout(ctx context.Context) error {
 	client := whoop.New(tokenSource)
 	_ = client.User.RevokeAccess(ctx) // best effort - token may already be invalid
 
-	// delete from keyring
-	if err := kr.DeleteAll(); err != nil {
-		fmt.Printf("Warning: failed to clear keyring: %v\n", err)
-	}
+	// delete from keyring, reporting a failure once the rest is cleaned up
+	keyringErr := kr.DeleteAll()
 
 	// delete token metadata from SQLite
 	if err := db.DeleteTokenMetadata(ctx); err != nil {
 		return fmt.Errorf("failed to delete token metadata: %w", err)
+	}
+
+	if keyringErr != nil {
+		return fmt.Errorf("failed to clear keyring: %w", keyringErr)
 	}
 
 	fmt.Println("Successfully logged out")

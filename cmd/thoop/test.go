@@ -160,11 +160,10 @@ func testCmd() *cobra.Command {
 			fmt.Println("\n" + "==========")
 			if failures == 0 {
 				fmt.Println("All endpoints passed!")
-			} else {
-				fmt.Printf("%d endpoint(s) failed\n", failures)
+				return nil
 			}
 
-			return nil
+			return fmt.Errorf("%d endpoint(s) failed", failures)
 		},
 	}
 }

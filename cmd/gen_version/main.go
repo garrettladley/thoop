@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -53,25 +54,29 @@ func main() {
 	}
 	defer f.Close()
 
-	out, err := os.Create("version_gen.go")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
-	}
-	defer out.Close()
-
-	g := &generator{
-		manifestReader: f,
-		outputWriter:   out,
-	}
-
-	version, err := g.run(snapshot)
+	version, err := generateFile(f, "version_gen.go", snapshot)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
 
 	fmt.Printf("Generated version_gen.go: %s\n", version)
+}
+
+// generateFile leaves an existing file at path untouched if generating fails.
+func generateFile(manifest io.Reader, path string, snapshot bool) (string, error) {
+	var out bytes.Buffer
+	g := &generator{manifestReader: manifest, outputWriter: &out}
+
+	version, err := g.run(snapshot)
+	if err != nil {
+		return "", err
+	}
+
+	if err := os.WriteFile(path, out.Bytes(), 0o666); err != nil {
+		return "", err
+	}
+	return version, nil
 }
 
 func (g *generator) run(snapshot bool) (string, error) {
