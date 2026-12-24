@@ -8,14 +8,21 @@ import (
 
 	go_json "github.com/goccy/go-json"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
 	pgsqlc "github.com/garrettladley/thoop/internal/postgres/sqlc"
+	"github.com/garrettladley/thoop/internal/xslog"
 )
 
-const notificationsLivePrefix = "notifications:live:"
+const (
+	notificationsLivePrefix = "notifications:live:"
+
+	// foreignKeyViolation is a PostgreSQL error code.
+	foreignKeyViolation = "23503"
+)
 
 var _ NotificationStore = (*HybridNotificationStore)(nil)
 
@@ -47,6 +54,11 @@ func (s *HybridNotificationStore) Add(ctx context.Context, userID int64, n Notif
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == foreignKeyViolation {
+		// the user never finished signing in or was deleted, so a redelivery cannot succeed
+		xslog.FromContext(ctx).WarnContext(ctx, "dropping webhook event for unknown user", xslog.UserID(userID))
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("insert webhook event: %w", err)
 	}
@@ -66,7 +78,12 @@ func (s *HybridNotificationStore) Add(ctx context.Context, userID int64, n Notif
 	}
 
 	if err := s.redis.Publish(ctx, s.liveKey(userID), string(data)).Err(); err != nil {
-		return fmt.Errorf("publish notification: %w", err)
+		// the event is stored, so subscribers get it when they next catch up. A
+		// redelivery would be a duplicate and not be published either.
+		xslog.FromContext(ctx).ErrorContext(ctx, "failed to publish notification",
+			xslog.Error(err),
+			xslog.UserID(userID),
+		)
 	}
 
 	return nil
@@ -125,9 +142,16 @@ func (s *HybridNotificationStore) Subscribe(ctx context.Context, userID int64) (
 
 	go func() {
 		defer close(notifCh)
-		ch := pubsub.Channel()
 
-		for msg := range ch {
+		for received := range pubsub.ChannelWithSubscriptions() {
+			msg, ok := received.(*redis.Message)
+			if !ok {
+				// the initial subscription was received above, so this is a reconnect.
+				// anything published in between is lost, so end the stream and let
+				// the subscriber catch up from the persisted notifications
+				return
+			}
+
 			var n Notification
 			if err := go_json.Unmarshal([]byte(msg.Payload), &n); err != nil {
 				continue

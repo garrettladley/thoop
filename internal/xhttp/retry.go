@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -190,7 +191,10 @@ func ParseRetryAfter(resp *http.Response, maxRetryAfter time.Duration) time.Dura
 	}
 
 	if seconds, err := strconv.ParseInt(header, 10, 64); err == nil {
-		duration := time.Duration(seconds) * time.Second
+		if seconds <= 0 {
+			return 0
+		}
+		duration := time.Duration(min(seconds, int64(math.MaxInt64/time.Second))) * time.Second
 		if maxRetryAfter > 0 && duration > maxRetryAfter {
 			return maxRetryAfter
 		}

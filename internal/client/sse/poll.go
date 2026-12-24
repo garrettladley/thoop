@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/garrettladley/thoop/internal/api"
@@ -22,8 +23,8 @@ func NewPollClient(baseURL string, tokenSource oauth2.TokenSource, sessionID str
 		base:        xhttp.NewTransport(),
 		tokenSource: tokenSource,
 		sessionID:   sessionID,
-		apiKey:      apiKey,
 	}
+	transport.apiKey.Store(&apiKey)
 	retryTransport := xhttp.NewRetryTransport(transport, xhttp.DefaultRetryConfig())
 	return &PollClient{
 		api:       api.New(baseURL, &http.Client{Transport: retryTransport, Timeout: 30 * time.Second}),
@@ -122,7 +123,7 @@ type pollTransport struct {
 	base        http.RoundTripper
 	tokenSource oauth2.TokenSource
 	sessionID   string
-	apiKey      string
+	apiKey      atomic.Pointer[string] // replaced by SetAPIKey while requests are in flight
 }
 
 var _ http.RoundTripper = (*pollTransport)(nil)
@@ -140,8 +141,8 @@ func (t *pollTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.sessionID != "" {
 		xhttp.SetRequestHeaderSessionID(req, t.sessionID)
 	}
-	if t.apiKey != "" {
-		xhttp.SetRequestHeaderAPIKey(req, t.apiKey)
+	if apiKey := t.apiKey.Load(); apiKey != nil && *apiKey != "" {
+		xhttp.SetRequestHeaderAPIKey(req, *apiKey)
 	}
 
 	resp, err := t.base.RoundTrip(req)
@@ -152,5 +153,5 @@ func (t *pollTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (c *PollClient) SetAPIKey(apiKey string) {
-	c.transport.apiKey = apiKey
+	c.transport.apiKey.Store(&apiKey)
 }

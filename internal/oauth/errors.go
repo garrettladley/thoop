@@ -16,4 +16,7 @@ const (
 	ParamMinVersion       = "min_version"
 	ParamClientVersion    = "client_version"
 	ParamLocalPort        = "local_port"
+	// ParamClientState is a nonce the client sends to /auth/start and the server returns
+	// to the client's local callback, proving that the callback belongs to that login.
+	ParamClientState = "client_state"
 )

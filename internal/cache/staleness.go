@@ -7,6 +7,12 @@ import (
 	"github.com/garrettladley/thoop/internal/xtime"
 )
 
+const (
+	pendingRefreshInterval  = 5 * time.Minute
+	todayScoredRefreshAfter = 15 * time.Minute
+	historicalRefreshAfter  = 24 * time.Hour
+)
+
 // StalenessChecker determines whether cached data should be refreshed.
 type StalenessChecker interface {
 	// ShouldRefresh returns true if the cached data is stale and should be re-fetched.
@@ -27,9 +33,9 @@ type DefaultStalenessChecker struct {
 // NewDefaultStalenessChecker creates a StalenessChecker with sensible defaults.
 func NewDefaultStalenessChecker() *DefaultStalenessChecker {
 	return &DefaultStalenessChecker{
-		pendingRefreshInterval:  5 * time.Minute,
-		todayScoredRefreshAfter: 15 * time.Minute,
-		historicalRefreshAfter:  24 * time.Hour,
+		pendingRefreshInterval:  pendingRefreshInterval,
+		todayScoredRefreshAfter: todayScoredRefreshAfter,
+		historicalRefreshAfter:  historicalRefreshAfter,
 	}
 }
 
@@ -49,7 +55,7 @@ func (c *DefaultStalenessChecker) ShouldRefresh(scoreState whoop.ScoreState, dat
 
 	case whoop.ScoreStateScored:
 		// scored data is stable, but today's data might still update
-		if xtime.SameDay(dataDate, now) {
+		if xtime.SameDay(dataDate.In(now.Location()), now) {
 			return age > c.todayScoredRefreshAfter
 		}
 		// historical scored data is very stable

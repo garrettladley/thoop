@@ -25,6 +25,8 @@ type Cycle struct {
 	TimezoneOffset string      `json:"timezone_offset"`
 	ScoreState     ScoreState  `json:"score_state"`
 	Score          *CycleScore `json:"score"`
+
+	FetchedAt time.Time `json:"-"` // when a cached record was fetched, not part of the API
 }
 
 type CycleScore struct {
@@ -42,6 +44,8 @@ type Recovery struct {
 	UpdatedAt  time.Time      `json:"updated_at"`
 	ScoreState ScoreState     `json:"score_state"`
 	Score      *RecoveryScore `json:"score"`
+
+	FetchedAt time.Time `json:"-"` // when a cached record was fetched, not part of the API
 }
 
 type RecoveryScore struct {
@@ -66,6 +70,8 @@ type Sleep struct {
 	Nap            bool        `json:"nap"`
 	ScoreState     ScoreState  `json:"score_state"`
 	Score          *SleepScore `json:"score"`
+
+	FetchedAt time.Time `json:"-"` // when a cached record was fetched, not part of the API
 }
 
 type SleepScore struct {
@@ -107,6 +113,8 @@ type Workout struct {
 	SportName      string        `json:"sport_name"`
 	ScoreState     ScoreState    `json:"score_state"`
 	Score          *WorkoutScore `json:"score"`
+
+	FetchedAt time.Time `json:"-"` // when a cached record was fetched, not part of the API
 }
 
 type WorkoutScore struct {

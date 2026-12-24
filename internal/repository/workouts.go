@@ -32,8 +32,8 @@ func (r *workoutRepo) Upsert(ctx context.Context, workout *whoop.Workout) error 
 		UserID:         workout.UserID,
 		CreatedAt:      workout.CreatedAt,
 		UpdatedAt:      workout.UpdatedAt,
-		Start:          workout.Start,
-		End:            workout.End,
+		Start:          workout.Start.UTC(),
+		End:            workout.End.UTC(),
 		TimezoneOffset: workout.TimezoneOffset,
 		SportName:      workout.SportName,
 		ScoreState:     string(workout.ScoreState),
@@ -78,15 +78,15 @@ func (r *workoutRepo) GetByDateRange(ctx context.Context, start, end time.Time, 
 
 	if cursor != nil && cursor.Cursor != nil {
 		rows, err = r.q.GetWorkoutsByDateRangeCursor(ctx, litesqlc.GetWorkoutsByDateRangeCursorParams{
-			RangeStart: start,
-			RangeEnd:   end,
-			Cursor:     *cursor.Cursor,
+			RangeStart: start.UTC(),
+			RangeEnd:   end.UTC(),
+			Cursor:     cursor.Cursor.UTC(),
 			Limit:      fetchLimit,
 		})
 	} else {
 		rows, err = r.q.GetWorkoutsByDateRange(ctx, litesqlc.GetWorkoutsByDateRangeParams{
-			RangeStart: start,
-			RangeEnd:   end,
+			RangeStart: start.UTC(),
+			RangeEnd:   end.UTC(),
 			Limit:      fetchLimit,
 		})
 	}
@@ -96,7 +96,7 @@ func (r *workoutRepo) GetByDateRange(ctx context.Context, start, end time.Time, 
 
 	hasMore := int64(len(rows)) > limit
 	if hasMore {
-		rows = rows[:limit]
+		rows = trimPage(rows, func(row litesqlc.Workout) time.Time { return row.Start })
 	}
 
 	workouts, err := r.toDomainSlice(rows)
@@ -127,6 +127,7 @@ func (r *workoutRepo) toDomain(row litesqlc.Workout) (*whoop.Workout, error) {
 		TimezoneOffset: row.TimezoneOffset,
 		SportName:      row.SportName,
 		ScoreState:     whoop.ScoreState(row.ScoreState),
+		FetchedAt:      row.FetchedAt,
 	}
 
 	if row.ScoreJson != nil {

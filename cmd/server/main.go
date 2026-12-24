@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -151,45 +150,66 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	mux.Handle("/api/notifications/ack", notificationsWrapped)
 	mux.Handle("/api/notifications/stream", notificationsWrapped)
 
-	wrapped := middleware.Chain(mux,
-		middleware.Recovery,
-		middleware.Logging,
-		middleware.Gzip,
-		middleware.Logger(logger),
-		middleware.ShutdownContext,
-		middleware.RequestID(),
-		middleware.ClientSessionID,
-		middleware.SecurityHeaders,
-	)
-
-	baseCtx, cancelBase := context.WithCancel(context.Background())
+	wrapped := withGlobalMiddleware(mux, logger)
 
 	httpServer := &http.Server{
-		Addr:              ":" + cfg.Port,
 		Handler:           wrapped,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      0, // disabled for SSE; use SetWriteDeadline per-request
 		IdleTimeout:       60 * time.Second,
-		BaseContext:       func(_ net.Listener) context.Context { return baseCtx },
+	}
+
+	httpServer.RegisterOnShutdown(sseHandler.Shutdown)
+
+	var listenCfg net.ListenConfig
+	listener, err := listenCfg.Listen(ctx, "tcp", ":"+cfg.Port)
+	if err != nil {
+		return fmt.Errorf("failed to listen: %w", err)
 	}
 
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM)
 
-	go func() {
-		logger.InfoContext(ctx, "starting server",
-			xslog.Version(),
-			slog.String(keyPort, cfg.Port))
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.ErrorContext(ctx, "server error", xslog.Error(err))
-		}
-	}()
+	logger.InfoContext(ctx, "starting server",
+		xslog.Version(),
+		slog.String(keyPort, cfg.Port))
 
-	<-done
+	return serve(ctx, httpServer, listener, done, logger)
+}
+
+// withGlobalMiddleware wraps h, outermost first. The logger must see the IDs, and
+// Logging and Recovery must see the logger; Recovery is inside Logging so that a
+// panicking request is still logged with its status.
+func withGlobalMiddleware(h http.Handler, logger *slog.Logger) http.Handler {
+	return middleware.Chain(h,
+		middleware.SecurityHeaders,
+		middleware.RequestID(),
+		middleware.ClientSessionID,
+		middleware.Logger(logger),
+		middleware.Logging,
+		middleware.Recovery,
+		middleware.Gzip,
+	)
+}
+
+// serve runs httpServer until it fails or done receives a signal, then shuts it
+// down gracefully.
+func serve(ctx context.Context, httpServer *http.Server, listener net.Listener, done <-chan os.Signal, logger *slog.Logger) error {
+	// cancelled only after the graceful shutdown, so in-flight requests can finish
+	baseCtx, cancelBase := context.WithCancel(ctx)
+	defer cancelBase()
+	httpServer.BaseContext = func(net.Listener) context.Context { return baseCtx }
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpServer.Serve(listener) }()
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("server error: %w", err)
+	case <-done:
+	}
 	logger.InfoContext(ctx, "shutdown signal received, initiating graceful shutdown")
-
-	cancelBase()
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelShutdown()

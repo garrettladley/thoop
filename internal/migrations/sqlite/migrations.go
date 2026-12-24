@@ -33,36 +33,52 @@ func Apply(ctx context.Context, db *sql.DB) error {
 	sort.Strings(upFiles)
 
 	for _, filename := range upFiles {
-		applied, err := isMigrationApplied(ctx, db, filename)
-		if err != nil {
-			return err
-		}
-
-		if applied {
-			continue
-		}
-
-		content, err := fs.ReadFile(migrationsFS, migrationsDir+"/"+filename)
-		if err != nil {
-			return fmt.Errorf("failed to read migration file %s: %w", filename, err)
-		}
-
-		statements := strings.SplitSeq(string(content), ";")
-		for stmt := range statements {
-			stmt = strings.TrimSpace(stmt)
-			if stmt == "" {
-				continue
-			}
-			if _, err := db.ExecContext(ctx, stmt); err != nil {
-				return fmt.Errorf("failed to execute migration %s: %w", filename, err)
-			}
-		}
-
-		if err := recordMigration(ctx, db, filename); err != nil {
+		if err := applyMigration(ctx, db, filename); err != nil {
 			return err
 		}
 	}
 
+	return nil
+}
+
+// applyMigration runs a migration and records it in one transaction, so an interrupted
+// migration is rolled back rather than left half applied and unrecorded.
+func applyMigration(ctx context.Context, db *sql.DB, filename string) error {
+	content, err := fs.ReadFile(migrationsFS, migrationsDir+"/"+filename)
+	if err != nil {
+		return fmt.Errorf("failed to read migration file %s: %w", filename, err)
+	}
+
+	applied, err := isMigrationApplied(ctx, db, filename)
+	if err != nil || applied {
+		return err
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning migration %s: %w", filename, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// recording first takes the write lock, so a concurrent process cannot apply it too
+	recorded, err := recordMigration(ctx, tx, filename)
+	if err != nil || !recorded {
+		return err
+	}
+
+	for stmt := range strings.SplitSeq(string(content), ";") {
+		stmt = strings.TrimSpace(stmt)
+		if stmt == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("failed to execute migration %s: %w", filename, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing migration %s: %w", filename, err)
+	}
 	return nil
 }
 
@@ -89,10 +105,15 @@ func isMigrationApplied(ctx context.Context, db *sql.DB, name string) (bool, err
 	return count > 0, nil
 }
 
-func recordMigration(ctx context.Context, db *sql.DB, name string) error {
-	_, err := db.ExecContext(ctx, "INSERT INTO migrations_history (name) VALUES (?)", name)
+// recordMigration reports false if the migration was already recorded.
+func recordMigration(ctx context.Context, tx *sql.Tx, name string) (bool, error) {
+	result, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO migrations_history (name) VALUES (?)", name)
 	if err != nil {
-		return fmt.Errorf("recording migration: %w", err)
+		return false, fmt.Errorf("recording migration: %w", err)
 	}
-	return nil
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("recording migration: %w", err)
+	}
+	return rows > 0, nil
 }

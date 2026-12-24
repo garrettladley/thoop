@@ -33,10 +33,18 @@ func StartOfDay(t time.Time) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, t.Location())
 }
 
+// StartOfNextDay returns midnight of the day after the given time's date in its location.
+// It is not StartOfDay plus a day: days can last 23 or 25 hours, and StartOfDay is not
+// at 00:00 where a DST change skips midnight.
+func StartOfNextDay(t time.Time) time.Time {
+	year, month, day := t.Date()
+	return time.Date(year, month, day+1, 0, 0, 0, 0, t.Location())
+}
+
 // LastDayOfMonth returns the last day of the month containing t.
 func LastDayOfMonth(t time.Time) time.Time {
-	firstOfNextMonth := time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, t.Location())
-	return firstOfNextMonth.AddDate(0, 0, -1)
+	// noon, as a DST change can skip midnight; day 0 is the last day of the previous month
+	return time.Date(t.Year(), t.Month()+1, 0, 12, 0, 0, 0, t.Location())
 }
 
 // DateOnOrBefore checks if the calendar date of t is on or before the calendar date of reference.

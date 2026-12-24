@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -75,6 +76,24 @@ func TestUpsertCodexBlock(t *testing.T) {
 				`args = ["mcp", "serve"]`,
 			},
 			reject: []string{`command = "old"`},
+		},
+		{
+			name: "recognizes headers with comments",
+			existing: strings.Join([]string{
+				"[mcp_servers.thoop] # local",
+				`command = "stale"`,
+				"",
+				"# keep history",
+				"[history] # on disk",
+				`persistence = "save-all"`,
+			}, "\n"),
+			want:   []string{"# keep history\n[history] # on disk\npersistence = \"save-all\""},
+			reject: []string{"[mcp_servers.thoop] # local", `command = "stale"`},
+		},
+		{
+			name:     "replaces quoted header",
+			existing: "[mcp_servers.\"thoop\"]\ncommand = \"quoted\"\n",
+			reject:   []string{`"thoop"]`, `command = "quoted"`},
 		},
 		{
 			name:     "creates block in empty file",
@@ -152,10 +171,86 @@ func TestConnectWebReturnsNotImplemented(t *testing.T) {
 	}
 }
 
+func TestCodexConfigPathUsesCodexHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+
+	got, err := codexConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, "config.toml"); got != want {
+		t.Fatalf("path = %q, want %q", got, want)
+	}
+}
+
+func TestConnectClaudeCodeUsesUserScope(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the claude CLI")
+	}
+
+	dir := t.TempDir()
+	argsPath := filepath.Join(dir, "args")
+	// #nosec G306 -- the fake CLI must be executable.
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\necho \"$@\" > \"$ARGS_PATH\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARGS_PATH", argsPath)
+	t.Setenv("PATH", dir)
+
+	if _, err := ConnectClaudeCode(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// #nosec G304 -- path is created by this test under t.TempDir.
+	args, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(args), "mcp add-json --scope user thoop {") {
+		t.Fatalf("args = %s", args)
+	}
+}
+
 func writeFile(t *testing.T, path string, contents string) {
 	t.Helper()
 
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestConnectClaudeCodeWhenAlreadyConnected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the claude CLI")
+	}
+
+	dir := t.TempDir()
+	// #nosec G306 -- the fake CLI must be executable.
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\necho 'MCP server thoop already exists in user config'\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	if _, err := ConnectClaudeCode(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTOMLTableName(t *testing.T) {
+	t.Parallel()
+
+	for line, want := range map[string]string{
+		`[projects."/w/app/[slug]"]`: "projects./w/app/[slug]",
+		`[a."\"]"] # comment`:        `a.\]`,
+		`[['a]b']]`:                  "a]b",
+	} {
+		if got, ok := tomlTableName(line); !ok || got != want {
+			t.Errorf("tomlTableName(%s) = %q, %t, want %q", line, got, ok, want)
+		}
+	}
+	for _, line := range []string{`["a"`, `["mcp", "serve"], 1`} {
+		if got, ok := tomlTableName(line); ok {
+			t.Errorf("tomlTableName(%s) = %q, want no table", line, got)
+		}
 	}
 }

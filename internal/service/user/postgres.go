@@ -64,7 +64,8 @@ func (s *PostgresService) GetOrCreateUser(ctx context.Context, whoopUserID int64
 
 	isNewUser := errors.Is(err, pgx.ErrNoRows)
 	if isNewUser {
-		user, err = s.db.CreateUser(ctx, whoopUserID)
+		// a concurrent sign-in may have created the user since GetUser
+		user, err = s.db.GetOrCreateUser(ctx, whoopUserID)
 		if err != nil {
 			return "", false, fmt.Errorf("creating user: %w", err)
 		}

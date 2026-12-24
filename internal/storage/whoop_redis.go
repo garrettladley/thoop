@@ -101,7 +101,7 @@ func (w *WhoopRedisLimiter) CheckAndIncrement(ctx context.Context, userKey strin
 	}
 
 	resultSlice, ok := result.([]any)
-	if !ok || len(resultSlice) < 4 {
+	if !ok || len(resultSlice) < 5 {
 		return nil, fmt.Errorf("unexpected result format from rate limit script")
 	}
 
@@ -165,15 +165,20 @@ func populateDeniedState(state *WhoopRateLimitState, resultSlice []any) error {
 	if !ok {
 		return fmt.Errorf("unexpected active count type in denied state")
 	}
+	waitMs, ok := resultSlice[4].(int64)
+	if !ok {
+		return fmt.Errorf("unexpected wait type in denied state")
+	}
 
 	state.Reason = new(WhoopRateLimitReason(reasonStr))
 	state.DynamicMinuteLimit = int(dynamicLimit)
 	state.ActiveUserCount = int(activeCount)
 
+	reset := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
 	if *state.Reason == WhoopRateLimitReasonPerUserMinute || *state.Reason == WhoopRateLimitReasonGlobalMinute {
-		state.MinuteReset = time.Now().Add(time.Minute).Truncate(time.Minute)
+		state.MinuteReset = reset
 	} else {
-		state.DayReset = time.Now().Add(24 * time.Hour).Truncate(24 * time.Hour)
+		state.DayReset = reset
 	}
 	return nil
 }
@@ -208,8 +213,9 @@ func (w *WhoopRedisLimiter) UpdateFromHeaders(ctx context.Context, headers http.
 	now := timeResult.UnixMilli()
 
 	// clear existing entries and set new ones based on WHOOP's count
-	// this syncs our local state with WHOOP's actual state
-	pipe := w.client.Pipeline()
+	// this syncs our local state with WHOOP's actual state. it must be a transaction
+	// so that a concurrent CheckAndIncrement never sees the cleared counter
+	pipe := w.client.TxPipeline()
 	pipe.Del(ctx, key)
 
 	// add 'used' number of entries with current timestamp

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -48,22 +49,32 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 			return fmt.Errorf("failed to read migration file %s: %w", filename, err)
 		}
 
-		statements := strings.SplitSeq(string(content), ";")
-		for stmt := range statements {
-			stmt = strings.TrimSpace(stmt)
-			if stmt == "" {
-				continue
-			}
-			if _, err := pool.Exec(ctx, stmt); err != nil {
-				return fmt.Errorf("failed to execute migration %s: %w", filename, err)
-			}
-		}
-
-		if err := recordMigration(ctx, pool, filename); err != nil {
+		if err := applyMigration(ctx, pool, filename, string(content)); err != nil {
 			return err
 		}
 	}
 
+	return nil
+}
+
+// applyMigration runs and records a migration in one transaction, so that an
+// interrupted migration is retried from scratch on the next start.
+func applyMigration(ctx context.Context, pool *pgxpool.Pool, filename string, content string) error {
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		for stmt := range strings.SplitSeq(content, ";") {
+			stmt = strings.TrimSpace(stmt)
+			if stmt == "" {
+				continue
+			}
+			if _, err := tx.Exec(ctx, stmt); err != nil {
+				return fmt.Errorf("failed to execute migration %s: %w", filename, err)
+			}
+		}
+		return recordMigration(ctx, tx, filename)
+	})
+	if err != nil {
+		return fmt.Errorf("failed to apply migration: %w", err)
+	}
 	return nil
 }
 
@@ -90,8 +101,8 @@ func isMigrationApplied(ctx context.Context, pool *pgxpool.Pool, name string) (b
 	return count > 0, nil
 }
 
-func recordMigration(ctx context.Context, pool *pgxpool.Pool, name string) error {
-	_, err := pool.Exec(ctx, "INSERT INTO migrations_history (name) VALUES ($1)", name)
+func recordMigration(ctx context.Context, tx pgx.Tx, name string) error {
+	_, err := tx.Exec(ctx, "INSERT INTO migrations_history (name) VALUES ($1)", name)
 	if err != nil {
 		return fmt.Errorf("failed to record migration: %w", err)
 	}

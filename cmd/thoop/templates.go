@@ -25,7 +25,7 @@ func templatesCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "templates",
 		Short: "Preview OAuth templates",
-		Long:  "Starts a local server at localhost:8080 to preview OAuth flow templates.",
+		Long:  "Starts a local server on a free port to preview OAuth flow templates.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTemplatesServer(cmd.Context())
 		},

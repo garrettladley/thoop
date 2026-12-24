@@ -38,7 +38,8 @@ func textEnvelope(items any, page PageInput, opts envelopeOptions) string {
 	displayed, displayedCount, next := pageItems(items, page.StartAt)
 	maxChars := page.MaxTokens * 4
 
-	for displayedCount > 0 && len(envelope(displayed, total, displayedCount, page.StartAt, next, opts, false)) > maxChars {
+	// always show at least one item, or following next_call would never advance
+	for displayedCount > 1 && len(envelope(displayed, total, displayedCount, page.StartAt, next, opts, false)) > maxChars {
 		displayedCount--
 		displayed = takeSlice(items, page.StartAt, displayedCount)
 		next = page.StartAt + displayedCount

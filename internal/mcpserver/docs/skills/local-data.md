@@ -13,6 +13,9 @@ Do not describe data as complete unless the result metadata indicates enough
 coverage for the requested question. If a response says it was refreshed or is
 partial, mention that in the answer.
 
+`partial_cache` means WHOOP could not be reached, for example because the machine is
+offline. The result is whatever was cached, so it may be outdated or incomplete.
+
 List tools paginate after data is gathered from the cache service. Use the
 metadata's next-page hint when a result is truncated.
 

@@ -19,13 +19,13 @@ SELECT * FROM workouts WHERE id = ?;
 
 -- name: GetWorkoutsByDateRange :many
 SELECT * FROM workouts
-WHERE start >= sqlc.arg(range_start) AND start <= sqlc.arg(range_end)
+WHERE end >= sqlc.arg(range_start) AND start < sqlc.arg(range_end)
 ORDER BY start ASC
 LIMIT sqlc.arg(limit);
 
 -- name: GetWorkoutsByDateRangeCursor :many
 SELECT * FROM workouts
-WHERE start >= sqlc.arg(range_start) AND start <= sqlc.arg(range_end) AND start > sqlc.arg(cursor)
+WHERE end >= sqlc.arg(range_start) AND start < sqlc.arg(range_end) AND start > sqlc.arg(cursor)
 ORDER BY start ASC
 LIMIT sqlc.arg(limit);
 
@@ -37,3 +37,6 @@ ORDER BY workouts.start ASC;
 
 -- name: DeleteWorkout :exec
 DELETE FROM workouts WHERE id = ?;
+
+-- name: DeleteAllWorkouts :exec
+DELETE FROM workouts;

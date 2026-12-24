@@ -10,6 +10,15 @@ import (
 	"time"
 )
 
+const deleteAllWorkouts = `-- name: DeleteAllWorkouts :exec
+DELETE FROM workouts
+`
+
+func (q *Queries) DeleteAllWorkouts(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteAllWorkouts)
+	return err
+}
+
 const deleteWorkout = `-- name: DeleteWorkout :exec
 DELETE FROM workouts WHERE id = ?
 `
@@ -88,7 +97,7 @@ func (q *Queries) GetWorkoutsByCycleID(ctx context.Context, cycleID int64) ([]Wo
 
 const getWorkoutsByDateRange = `-- name: GetWorkoutsByDateRange :many
 SELECT id, v1_id, user_id, created_at, updated_at, start, "end", timezone_offset, sport_name, score_state, score_json, fetched_at FROM workouts
-WHERE start >= ?1 AND start <= ?2
+WHERE end >= ?1 AND start < ?2
 ORDER BY start ASC
 LIMIT ?3
 `
@@ -137,7 +146,7 @@ func (q *Queries) GetWorkoutsByDateRange(ctx context.Context, arg GetWorkoutsByD
 
 const getWorkoutsByDateRangeCursor = `-- name: GetWorkoutsByDateRangeCursor :many
 SELECT id, v1_id, user_id, created_at, updated_at, start, "end", timezone_offset, sport_name, score_state, score_json, fetched_at FROM workouts
-WHERE start >= ?1 AND start <= ?2 AND start > ?3
+WHERE end >= ?1 AND start < ?2 AND start > ?3
 ORDER BY start ASC
 LIMIT ?4
 `

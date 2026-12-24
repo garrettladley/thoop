@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/garrettladley/thoop"
@@ -18,13 +19,14 @@ import (
 	"github.com/garrettladley/thoop/internal/repository"
 	"github.com/garrettladley/thoop/internal/session"
 	"github.com/garrettladley/thoop/internal/sqlite"
+	"github.com/garrettladley/thoop/internal/xtime"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const unitBPM = "bpm"
 
 type Server struct {
-	cache cache.CacheService
+	cache func() cache.CacheService
 	repo  *repository.Repository
 }
 
@@ -50,23 +52,44 @@ func RunStdio(ctx context.Context) error {
 	}
 
 	tokenSource := oauth.NewProxyTokenSource(config.ServerURL, db, kr)
-	apiKey, _ := kr.Get(keyring.KeyAPIKey)
 	sessionID := session.NewID()
-
-	client := whoop.New(tokenSource,
-		whoop.WithProxyURL(config.ServerURL+"/api/whoop"),
-		whoop.WithSessionID(sessionID),
-		whoop.WithAPIKey(apiKey),
-	)
 	repo := repository.New(db)
-	cacheSvc := cache.NewService(client, repo)
 
-	server := New(cacheSvc, repo)
+	server := &Server{
+		cache: cacheForAPIKey(kr, func(apiKey string) cache.CacheService {
+			return cache.NewService(whoop.New(tokenSource,
+				whoop.WithProxyURL(config.ServerURL+"/api/whoop"),
+				whoop.WithSessionID(sessionID),
+				whoop.WithAPIKey(apiKey),
+			), repo)
+		}),
+		repo: repo,
+	}
 	return server.Run(ctx)
 }
 
+// cacheForAPIKey rebuilds the cache service when the stored API key changes:
+// MCP clients keep the server running while the user logs in through the TUI.
+func cacheForAPIKey(kr keyring.Store, build func(apiKey string) cache.CacheService) func() cache.CacheService {
+	var (
+		mu      sync.Mutex
+		current cache.CacheService
+		apiKey  string
+	)
+	return func() cache.CacheService {
+		mu.Lock()
+		defer mu.Unlock()
+
+		stored, err := kr.Get(keyring.KeyAPIKey)
+		if current == nil || (err == nil && stored != apiKey) {
+			current, apiKey = build(stored), stored
+		}
+		return current
+	}
+}
+
 func New(cacheSvc cache.CacheService, repo *repository.Repository) *Server {
-	return &Server{cache: cacheSvc, repo: repo}
+	return &Server{cache: func() cache.CacheService { return cacheSvc }, repo: repo}
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -168,23 +191,35 @@ func (s *Server) loadSkill(_ context.Context, _ *mcp.CallToolRequest, input load
 }
 
 func (s *Server) getLatestMetrics(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, any, error) {
-	data, err := s.cache.GetHistoricalData(ctx, time.Now(), 30)
+	const days = 30
+	now := time.Now()
+	data, err := s.cache().GetHistoricalData(ctx, now, days)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get historical data: %w", err)
+	}
+	// historical data does not include workouts
+	today := xtime.StartOfDay(now)
+	workouts, workoutsErr := s.cache().GetWorkoutsForDateRange(ctx, today.AddDate(0, 0, -days), xtime.StartOfNextDay(now))
+	if workoutsErr != nil {
+		workouts = &cache.CacheResult[[]whoop.Workout]{FromCache: data.FromCache}
 	}
 
 	slices.SortFunc(data.Cycles, func(a, b whoop.Cycle) int { return b.Start.Compare(a.Start) })
 	slices.SortFunc(data.Sleeps, func(a, b whoop.Sleep) int { return b.Start.Compare(a.Start) })
-	slices.SortFunc(data.Workouts, func(a, b whoop.Workout) int { return b.Start.Compare(a.Start) })
-	slices.SortFunc(data.Recoveries, func(a, b whoop.Recovery) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	slices.SortFunc(workouts.Data, func(a, b whoop.Workout) int { return b.Start.Compare(a.Start) })
+	sortRecoveries(data.Recoveries)
 
 	summary := map[string]any{
 		"cycle":    firstOrNil(mapCycles(data.Cycles)),
 		"recovery": firstOrNil(mapRecoveries(data.Recoveries)),
 		"sleep":    firstOrNil(mapSleeps(data.Sleeps)),
-		"workout":  firstOrNil(mapWorkouts(data.Workouts)),
+		"workout":  firstOrNil(mapWorkouts(workouts.Data)),
 	}
-	return textResult(singleEnvelope(summary, s.cacheEnvelopeOptions(data.FromCache, false))), nil, nil
+	if workoutsErr != nil {
+		// still report the rest, which may be cached
+		summary["workout_error"] = workoutsErr.Error()
+	}
+	return textResult(singleEnvelope(summary, s.cacheEnvelopeOptions(data.FromCache && workouts.FromCache, data.PartialCache || workouts.PartialCache))), nil, nil
 }
 
 func (s *Server) getCycle(ctx context.Context, _ *mcp.CallToolRequest, input dateInput) (*mcp.CallToolResult, any, error) {
@@ -192,11 +227,15 @@ func (s *Server) getCycle(ctx context.Context, _ *mcp.CallToolRequest, input dat
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := s.cache.GetCycleForDate(ctx, date)
+	result, err := s.cache().GetCycleForDate(ctx, date)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get cycle for date: %w", err)
 	}
-	return textResult(singleEnvelope(result.Data, s.cacheEnvelopeOptions(result.FromCache, false))), nil, nil
+	var cycle any
+	if result.Data != nil {
+		cycle = mapCycles([]whoop.Cycle{*result.Data})[0]
+	}
+	return textResult(singleEnvelope(cycle, s.cacheEnvelopeOptions(result.FromCache, result.PartialCache))), nil, nil
 }
 
 func (s *Server) getRecovery(ctx context.Context, _ *mcp.CallToolRequest, input cycleOrDateInput) (*mcp.CallToolResult, any, error) {
@@ -204,11 +243,15 @@ func (s *Server) getRecovery(ctx context.Context, _ *mcp.CallToolRequest, input 
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := s.cache.GetRecoveryForCycle(ctx, cycleID)
+	result, err := s.cache().GetRecoveryForCycle(ctx, cycleID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get recovery for cycle: %w", err)
 	}
-	return textResult(singleEnvelope(result.Data, s.cacheEnvelopeOptions(result.FromCache, false))), nil, nil
+	var recovery any
+	if result.Data != nil {
+		recovery = mapRecoveries([]whoop.Recovery{*result.Data})[0]
+	}
+	return textResult(singleEnvelope(recovery, s.cacheEnvelopeOptions(result.FromCache, result.PartialCache))), nil, nil
 }
 
 func (s *Server) getSleep(ctx context.Context, _ *mcp.CallToolRequest, input cycleOrDateInput) (*mcp.CallToolResult, any, error) {
@@ -216,11 +259,11 @@ func (s *Server) getSleep(ctx context.Context, _ *mcp.CallToolRequest, input cyc
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := s.cache.GetSleepForCycle(ctx, cycleID)
+	result, err := s.cache().GetSleepForCycle(ctx, cycleID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get sleep for cycle: %w", err)
 	}
-	return textResult(singleEnvelope(mapSleepDetail(result.Data), s.cacheEnvelopeOptions(result.FromCache, false))), nil, nil
+	return textResult(singleEnvelope(mapSleepDetail(result.Data), s.cacheEnvelopeOptions(result.FromCache, result.PartialCache))), nil, nil
 }
 
 func (s *Server) listCycles(ctx context.Context, _ *mcp.CallToolRequest, input rangeInput) (*mcp.CallToolResult, any, error) {
@@ -228,7 +271,7 @@ func (s *Server) listCycles(ctx context.Context, _ *mcp.CallToolRequest, input r
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := s.cache.GetCyclesForRange(ctx, start, end)
+	result, err := s.cache().GetCyclesForRange(ctx, start, end)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get cycles for range: %w", err)
 	}
@@ -241,10 +284,12 @@ func (s *Server) listRecoveries(ctx context.Context, _ *mcp.CallToolRequest, inp
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := s.cache.GetRecoveriesForRange(ctx, start, end)
+	result, err := s.cache().GetRecoveriesForRange(ctx, start, end)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get recoveries for range: %w", err)
 	}
+	// cached and fetched recoveries are ordered differently, but pages must line up
+	sortRecoveries(result.Records)
 	opts := s.cacheEnvelopeOptions(result.FromCache, result.PartialCache).withNextCall("list_recoveries", input.nextArgs())
 	return textResult(textEnvelope(mapRecoveries(result.Records), input.PageInput, opts)), nil, nil
 }
@@ -254,7 +299,7 @@ func (s *Server) listSleeps(ctx context.Context, _ *mcp.CallToolRequest, input r
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := s.cache.GetSleepsForRange(ctx, start, end)
+	result, err := s.cache().GetSleepsForRange(ctx, start, end)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get sleeps for range: %w", err)
 	}
@@ -267,12 +312,16 @@ func (s *Server) listWorkouts(ctx context.Context, _ *mcp.CallToolRequest, input
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := s.cache.GetWorkoutsForDateRange(ctx, start, end)
+	result, err := s.cache().GetWorkoutsForDateRange(ctx, start, end)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get workouts for date range: %w", err)
 	}
-	opts := s.cacheEnvelopeOptions(result.FromCache, false).withNextCall("list_workouts", input.nextArgs())
+	opts := s.cacheEnvelopeOptions(result.FromCache, result.PartialCache).withNextCall("list_workouts", input.nextArgs())
 	return textResult(textEnvelope(mapWorkouts(result.Data), input.PageInput, opts)), nil, nil
+}
+
+func sortRecoveries(recoveries []whoop.Recovery) {
+	slices.SortFunc(recoveries, func(a, b whoop.Recovery) int { return b.CreatedAt.Compare(a.CreatedAt) })
 }
 
 func (s *Server) resolveCycleID(ctx context.Context, input cycleOrDateInput) (int64, error) {
@@ -286,7 +335,7 @@ func (s *Server) resolveCycleID(ctx context.Context, input cycleOrDateInput) (in
 	if err != nil {
 		return 0, err
 	}
-	result, err := s.cache.GetCycleForDate(ctx, date)
+	result, err := s.cache().GetCycleForDate(ctx, date)
 	if err != nil {
 		return 0, fmt.Errorf("get cycle for date: %w", err)
 	}
@@ -339,7 +388,7 @@ func parseRange(startValue, endValue string) (time.Time, time.Time, error) {
 	if end.Before(start) {
 		return time.Time{}, time.Time{}, fmt.Errorf("end_date must be on or after start_date")
 	}
-	return start, end.Add(24 * time.Hour), nil
+	return start, xtime.StartOfNextDay(end), nil
 }
 
 func textResult(text string) *mcp.CallToolResult {
@@ -402,6 +451,7 @@ type recoverySummary struct {
 	SleepID            string    `json:"sleep_id" yaml:"sleep_id"`
 	UpdatedAt          time.Time `json:"updated_at" yaml:"updated_at"`
 	ScoreState         string    `json:"score_state" yaml:"score_state"`
+	UserCalibrating    *bool     `json:"user_calibrating,omitempty" yaml:"user_calibrating,omitempty"`
 	RecoveryScore      *float64  `json:"recovery_score,omitempty" yaml:"recovery_score,omitempty"`
 	RecoveryScorePct   *string   `json:"recovery_score_pct,omitempty" yaml:"recovery_score_pct,omitempty"`
 	RestingHeartRate   *float64  `json:"resting_heart_rate,omitempty" yaml:"resting_heart_rate,omitempty"`
@@ -471,15 +521,15 @@ func mapCycles(cycles []whoop.Cycle) []cycleSummary {
 		item := cycleSummary{
 			ID:             cycle.ID,
 			Start:          cycle.Start,
-			StartLocalDate: localDate(cycle.Start),
-			StartLocalTime: localTime(cycle.Start),
+			StartLocalDate: localDate(cycle.Start, cycle.TimezoneOffset),
+			StartLocalTime: localTime(cycle.Start, cycle.TimezoneOffset),
 			End:            cycle.End,
 			TimezoneOffset: cycle.TimezoneOffset,
 			ScoreState:     string(cycle.ScoreState),
 		}
 		if cycle.End != nil {
-			item.EndLocalDate = new(localDate(*cycle.End))
-			item.EndLocalTime = new(localTime(*cycle.End))
+			item.EndLocalDate = new(localDate(*cycle.End, cycle.TimezoneOffset))
+			item.EndLocalTime = new(localTime(*cycle.End, cycle.TimezoneOffset))
 			item.Duration = new(formatDuration(cycle.End.Sub(cycle.Start)))
 		}
 		if cycle.Score != nil {
@@ -506,16 +556,22 @@ func mapRecoveries(recoveries []whoop.Recovery) []recoverySummary {
 			ScoreState: string(recovery.ScoreState),
 		}
 		if recovery.Score != nil {
+			item.UserCalibrating = &recovery.Score.UserCalibrating
 			item.RecoveryScore = &recovery.Score.RecoveryScore
 			item.RecoveryScorePct = new(formatPercent(recovery.Score.RecoveryScore))
 			item.RestingHeartRate = &recovery.Score.RestingHeartRate
 			item.RestingHRUnit = unitBPM
 			item.HRVRmssdMilli = &recovery.Score.HRVRmssdMilli
 			item.HRVRmssd = new(formatMilliseconds(recovery.Score.HRVRmssdMilli))
-			item.SpO2Percentage = &recovery.Score.SpO2Percentage
-			item.SpO2Pct = new(formatPercent(recovery.Score.SpO2Percentage))
-			item.SkinTempCelsius = &recovery.Score.SkinTempCelsius
-			item.SkinTempFahrenheit = new(celsiusToFahrenheit(recovery.Score.SkinTempCelsius))
+			// WHOOP omits these for straps that don't measure them, which decodes as 0
+			if recovery.Score.SpO2Percentage != 0 {
+				item.SpO2Percentage = &recovery.Score.SpO2Percentage
+				item.SpO2Pct = new(formatPercent(recovery.Score.SpO2Percentage))
+			}
+			if recovery.Score.SkinTempCelsius != 0 {
+				item.SkinTempCelsius = &recovery.Score.SkinTempCelsius
+				item.SkinTempFahrenheit = new(celsiusToFahrenheit(recovery.Score.SkinTempCelsius))
+			}
 		}
 		items = append(items, item)
 	}
@@ -529,11 +585,11 @@ func mapSleeps(sleeps []whoop.Sleep) []sleepSummary {
 			ID:             sleep.ID,
 			CycleID:        sleep.CycleID,
 			Start:          sleep.Start,
-			StartLocalDate: localDate(sleep.Start),
-			StartLocalTime: localTime(sleep.Start),
+			StartLocalDate: localDate(sleep.Start, sleep.TimezoneOffset),
+			StartLocalTime: localTime(sleep.Start, sleep.TimezoneOffset),
 			End:            sleep.End,
-			EndLocalDate:   localDate(sleep.End),
-			EndLocalTime:   localTime(sleep.End),
+			EndLocalDate:   localDate(sleep.End, sleep.TimezoneOffset),
+			EndLocalTime:   localTime(sleep.End, sleep.TimezoneOffset),
 			Duration:       formatDuration(sleep.End.Sub(sleep.Start)),
 			TimezoneOffset: sleep.TimezoneOffset,
 			Nap:            sleep.Nap,
@@ -557,11 +613,11 @@ func mapWorkouts(workouts []whoop.Workout) []workoutSummary {
 			ID:             workout.ID,
 			SportName:      workout.SportName,
 			Start:          workout.Start,
-			StartLocalDate: localDate(workout.Start),
-			StartLocalTime: localTime(workout.Start),
+			StartLocalDate: localDate(workout.Start, workout.TimezoneOffset),
+			StartLocalTime: localTime(workout.Start, workout.TimezoneOffset),
 			End:            workout.End,
-			EndLocalDate:   localDate(workout.End),
-			EndLocalTime:   localTime(workout.End),
+			EndLocalDate:   localDate(workout.End, workout.TimezoneOffset),
+			EndLocalTime:   localTime(workout.End, workout.TimezoneOffset),
 			Duration:       formatDuration(workout.End.Sub(workout.Start)),
 			TimezoneOffset: workout.TimezoneOffset,
 			ScoreState:     string(workout.ScoreState),
@@ -685,11 +741,11 @@ func mapSleepDetail(sleep *whoop.Sleep) any {
 		CreatedAt:      sleep.CreatedAt,
 		UpdatedAt:      sleep.UpdatedAt,
 		Start:          sleep.Start,
-		StartLocalDate: localDate(sleep.Start),
-		StartLocalTime: localTime(sleep.Start),
+		StartLocalDate: localDate(sleep.Start, sleep.TimezoneOffset),
+		StartLocalTime: localTime(sleep.Start, sleep.TimezoneOffset),
 		End:            sleep.End,
-		EndLocalDate:   localDate(sleep.End),
-		EndLocalTime:   localTime(sleep.End),
+		EndLocalDate:   localDate(sleep.End, sleep.TimezoneOffset),
+		EndLocalTime:   localTime(sleep.End, sleep.TimezoneOffset),
 		Duration:       formatDuration(sleep.End.Sub(sleep.Start)),
 		TimezoneOffset: sleep.TimezoneOffset,
 		Nap:            sleep.Nap,
@@ -746,12 +802,23 @@ func formatMilliseconds(value float64) string {
 	return fmt.Sprintf("%g ms", value)
 }
 
-func localDate(value time.Time) string {
-	return value.Format("2006-01-02")
+func localDate(value time.Time, timezoneOffset string) string {
+	return inOffset(value, timezoneOffset).Format("2006-01-02")
 }
 
-func localTime(value time.Time) string {
-	return value.Format("15:04")
+func localTime(value time.Time, timezoneOffset string) string {
+	return inOffset(value, timezoneOffset).Format("15:04")
+}
+
+// inOffset converts a WHOOP timestamp, which is in UTC, to the record's
+// timezone offset ("Z" or "-05:00"), falling back to the local timezone.
+func inOffset(value time.Time, timezoneOffset string) time.Time {
+	parsed, err := time.Parse("Z07:00", timezoneOffset)
+	if err != nil {
+		return value.Local()
+	}
+	_, seconds := parsed.Zone()
+	return value.In(time.FixedZone(timezoneOffset, seconds))
 }
 
 func kilojouleToKilocalorie(value float64) float64 {

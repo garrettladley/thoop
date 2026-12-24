@@ -9,6 +9,7 @@ import (
 
 var (
 	ErrInvalidPort         = errors.New("invalid local port")
+	ErrInvalidClientState  = errors.New("invalid client state")
 	ErrInvalidState        = errors.New("invalid or expired state")
 	ErrIncompatibleVersion = errors.New("incompatible client version")
 	ErrRateLimited         = errors.New("rate limit exceeded")
@@ -21,6 +22,7 @@ var (
 type StartAuthRequest struct {
 	LocalPort     string
 	ClientVersion string
+	ClientState   string // optional, returned to the client with the result
 }
 
 type StartAuthResult struct {
@@ -35,9 +37,10 @@ type CallbackRequest struct {
 }
 
 type CallbackResult struct {
-	Token     *oauth2.Token
-	APIKey    string
-	LocalPort string
+	Token       *oauth2.Token
+	APIKey      string
+	LocalPort   string
+	ClientState string
 }
 
 type RefreshRequest struct {
@@ -61,11 +64,12 @@ func (e *VersionError) Unwrap() error {
 }
 
 type AuthError struct {
-	Err       error
-	LocalPort string
-	ErrorCode string
-	ErrorDesc string
-	Extra     map[string]string
+	Err         error
+	LocalPort   string
+	ClientState string
+	ErrorCode   string
+	ErrorDesc   string
+	Extra       map[string]string
 }
 
 func (e *AuthError) Error() string {
@@ -79,6 +83,7 @@ func (e *AuthError) Unwrap() error {
 type Service interface {
 	// StartAuth validates the request, stores state, and returns the auth URL.
 	// Returns ErrInvalidPort if the local port is invalid.
+	// Returns ErrInvalidClientState if the client state is too long.
 	// Returns *VersionError (wrapping ErrIncompatibleVersion) if version check fails.
 	StartAuth(ctx context.Context, req StartAuthRequest) (*StartAuthResult, error)
 

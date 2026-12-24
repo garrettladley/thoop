@@ -11,12 +11,30 @@ import (
 	"time"
 )
 
+const deleteAllRecoveries = `-- name: DeleteAllRecoveries :exec
+DELETE FROM recoveries
+`
+
+func (q *Queries) DeleteAllRecoveries(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteAllRecoveries)
+	return err
+}
+
 const deleteRecovery = `-- name: DeleteRecovery :exec
 DELETE FROM recoveries WHERE cycle_id = ?
 `
 
 func (q *Queries) DeleteRecovery(ctx context.Context, cycleID int64) error {
 	_, err := q.db.ExecContext(ctx, deleteRecovery, cycleID)
+	return err
+}
+
+const deleteRecoveryBySleepID = `-- name: DeleteRecoveryBySleepID :exec
+DELETE FROM recoveries WHERE sleep_id = ?
+`
+
+func (q *Queries) DeleteRecoveryBySleepID(ctx context.Context, sleepID string) error {
+	_, err := q.db.ExecContext(ctx, deleteRecoveryBySleepID, sleepID)
 	return err
 }
 

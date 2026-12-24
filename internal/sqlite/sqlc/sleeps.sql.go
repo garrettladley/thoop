@@ -10,6 +10,15 @@ import (
 	"time"
 )
 
+const deleteAllSleeps = `-- name: DeleteAllSleeps :exec
+DELETE FROM sleeps
+`
+
+func (q *Queries) DeleteAllSleeps(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteAllSleeps)
+	return err
+}
+
 const deleteSleep = `-- name: DeleteSleep :exec
 DELETE FROM sleeps WHERE id = ?
 `
@@ -112,7 +121,7 @@ func (q *Queries) GetSleepByCycleID(ctx context.Context, cycleID int64) (Sleep, 
 
 const getSleepsByDateRange = `-- name: GetSleepsByDateRange :many
 SELECT id, cycle_id, v1_id, user_id, created_at, updated_at, start, "end", timezone_offset, nap, score_state, score_json, fetched_at FROM sleeps
-WHERE start >= ?1 AND start <= ?2
+WHERE end >= ?1 AND start < ?2
 ORDER BY start DESC
 LIMIT ?3
 `
@@ -162,7 +171,7 @@ func (q *Queries) GetSleepsByDateRange(ctx context.Context, arg GetSleepsByDateR
 
 const getSleepsByDateRangeCursor = `-- name: GetSleepsByDateRangeCursor :many
 SELECT id, cycle_id, v1_id, user_id, created_at, updated_at, start, "end", timezone_offset, nap, score_state, score_json, fetched_at FROM sleeps
-WHERE start >= ?1 AND start <= ?2 AND start < ?3
+WHERE end >= ?1 AND start < ?2 AND start < ?3
 ORDER BY start DESC
 LIMIT ?4
 `

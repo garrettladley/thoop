@@ -45,7 +45,7 @@ func (h *Proxy) HandleWhoopProxy(w http.ResponseWriter, r *http.Request) {
 
 	proxyReq := &proxy.ProxyRequest{
 		Method:  r.Method,
-		Path:    r.URL.Path,
+		Path:    r.URL.EscapedPath(),
 		Query:   r.URL.RawQuery,
 		Headers: r.Header,
 		Body:    r.Body,

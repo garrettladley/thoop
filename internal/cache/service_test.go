@@ -162,7 +162,7 @@ func TestService_GetWorkoutsForDateRangeFollowsAPIPagination(t *testing.T) {
 
 	server, requests := newPaginatedWorkoutServer(t)
 
-	tokenSource := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "test"})
+	tokenSource := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: testAccessToken})
 	client := whoop.New(tokenSource, whoop.WithProxyURL(server.URL), whoop.WithTimeout(time.Second))
 	svc := NewService(client, nil)
 
@@ -191,7 +191,7 @@ func newPaginatedWorkoutServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
 
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v2/activity/workout" {
+		if r.URL.Path != testWorkoutPath {
 			t.Errorf("path = %s, want /v2/activity/workout", r.URL.Path)
 			http.NotFound(w, r)
 			return
@@ -246,75 +246,6 @@ func newPaginatedWorkoutServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	t.Cleanup(server.Close)
 
 	return server, &requests
-}
-
-func TestService_hasSufficientCoverage(t *testing.T) {
-	t.Parallel()
-	svc := &Service{}
-
-	tests := []struct {
-		name        string
-		start       time.Time
-		end         time.Time
-		cachedDates map[string]bool
-		want        bool
-	}{
-		{
-			name:        "nil cached dates",
-			start:       time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
-			end:         time.Date(2024, 1, 10, 0, 0, 0, 0, time.UTC),
-			cachedDates: nil,
-			want:        false,
-		},
-		{
-			name:        "empty cached dates",
-			start:       time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
-			end:         time.Date(2024, 1, 10, 0, 0, 0, 0, time.UTC),
-			cachedDates: map[string]bool{},
-			want:        false,
-		},
-		{
-			name:  "80% coverage met",
-			start: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
-			end:   time.Date(2024, 1, 11, 0, 0, 0, 0, time.UTC), // 10 days
-			cachedDates: map[string]bool{
-				testDate20240101: true,
-				testDate20240102: true,
-				testDate20240103: true,
-				testDate20240104: true,
-				testDate20240105: true,
-				testDate20240106: true,
-				"2024-01-07":     true,
-				"2024-01-08":     true, // 8 of 10 = 80%
-			},
-			want: true,
-		},
-		{
-			name:  "below 80% coverage",
-			start: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
-			end:   time.Date(2024, 1, 11, 0, 0, 0, 0, time.UTC), // 10 days
-			cachedDates: map[string]bool{
-				testDate20240101: true,
-				testDate20240102: true,
-				testDate20240103: true,
-				testDate20240104: true,
-				testDate20240105: true,
-				testDate20240106: true,
-				"2024-01-07":     true, // 7 of 10 = 70%
-			},
-			want: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := svc.hasSufficientCoverage(tt.start, tt.end, tt.cachedDates)
-			if got != tt.want {
-				t.Errorf("hasSufficientCoverage() = %v, want %v", got, tt.want)
-			}
-		})
-	}
 }
 
 func TestService_findMissingRanges(t *testing.T) {

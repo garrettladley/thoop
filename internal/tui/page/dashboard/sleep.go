@@ -485,8 +485,10 @@ func calculateHoursSlept(totalSleepMilli int) float64 {
 	return float64(totalSleepMilli) / (1000 * 60 * 60)
 }
 
+// calculateHoursNeeded sums the components of sleep need. napMilli is zero or
+// negative, since recent naps reduce the need.
 func calculateHoursNeeded(baselineMilli, debtMilli, strainMilli, napMilli int) float64 {
-	totalMilli := baselineMilli + debtMilli + strainMilli - napMilli
+	totalMilli := baselineMilli + debtMilli + strainMilli + napMilli
 	return float64(totalMilli) / (1000 * 60 * 60)
 }
 
@@ -556,7 +558,7 @@ func renderHoursVsNeededSection(state State, width int) string {
 	hoursSleptMs := stages.TotalInBedTimeMilli - stages.TotalAwakeTimeMilli
 	hoursSlept := float64(hoursSleptMs) / (1000 * 60 * 60)
 
-	hoursNeededMs := needed.BaselineMilli + needed.NeedFromSleepDebtMilli + needed.NeedFromRecentStrainMilli - needed.NeedFromRecentNapMilli
+	hoursNeededMs := needed.BaselineMilli + needed.NeedFromSleepDebtMilli + needed.NeedFromRecentStrainMilli + needed.NeedFromRecentNapMilli
 	hoursNeeded := float64(hoursNeededMs) / (1000 * 60 * 60)
 
 	pct := 0.0
@@ -564,7 +566,8 @@ func renderHoursVsNeededSection(state State, width int) string {
 		pct = min(math.Round((hoursSlept/hoursNeeded)*100), 100)
 	}
 
-	baselinePct := calculateHoursVsNeededBaseline(state)
+	// rounded so the direction matches what is displayed
+	baselinePct := math.Round(calculateHoursVsNeededBaseline(state))
 
 	var lines []string
 
@@ -587,11 +590,13 @@ func renderHoursVsNeededSection(state State, width int) string {
 
 	if baselinePct > 0 {
 		subStyle := lipgloss.NewStyle().Foreground(theme.ColorDim)
-		lines = append(lines, subStyle.Render(fmt.Sprintf("%.0f%%", math.Round(baselinePct))))
+		lines = append(lines, subStyle.Render(fmt.Sprintf("%.0f%%", baselinePct)))
 	}
 	lines = append(lines, "")
 
-	maxHours := max(hoursSlept, hoursNeeded)
+	// naps are negative, so the segments of the needed bar can exceed the net need
+	segmentsMs := needed.BaselineMilli + needed.NeedFromRecentStrainMilli + needed.NeedFromSleepDebtMilli
+	maxHours := max(hoursSlept, hoursNeeded, float64(segmentsMs)/(1000*60*60))
 	barWidth := width
 
 	colorHealthyMin := theme.ColorSleepHealthyMin
@@ -674,6 +679,13 @@ func renderHoursVsNeededSection(state State, width int) string {
 	debtPad := width - lipgloss.Width(debtLine) - lipgloss.Width(debtValue)
 	lines = append(lines, debtLine+fmt.Sprintf("%*s", debtPad, "")+debtValue)
 
+	if needed.NeedFromRecentNapMilli != 0 {
+		napLine := "  " + labelStyle.Render("Recent Naps")
+		napValue := valueStyle.Render(formatDurationMsSigned(needed.NeedFromRecentNapMilli))
+		napPad := width - lipgloss.Width(napLine) - lipgloss.Width(napValue)
+		lines = append(lines, napLine+fmt.Sprintf("%*s", napPad, "")+napValue)
+	}
+
 	return lipgloss.JoinVertical(lipgloss.Left, lines...)
 }
 
@@ -699,9 +711,12 @@ func renderHorizontalStackedBar(totalWidth int, segments []stackedSegment) strin
 
 	var bar strings.Builder
 
+	// segments can add up to more than the total, as tiny ones are widened to be visible
+	remaining := totalWidth
 	for _, seg := range segments {
-		if seg.width > 0 {
-			bar.WriteString(lipgloss.NewStyle().Foreground(seg.color).Render(strings.Repeat("█", seg.width)))
+		if segWidth := min(seg.width, remaining); segWidth > 0 {
+			bar.WriteString(lipgloss.NewStyle().Foreground(seg.color).Render(strings.Repeat("█", segWidth)))
+			remaining -= segWidth
 		}
 	}
 
@@ -724,7 +739,7 @@ func calculateHoursVsNeededBaseline(state State) float64 {
 		needed := s.Score.SleepNeeded
 
 		hoursSleptMs := stages.TotalInBedTimeMilli - stages.TotalAwakeTimeMilli
-		hoursNeededMs := needed.BaselineMilli + needed.NeedFromSleepDebtMilli + needed.NeedFromRecentStrainMilli - needed.NeedFromRecentNapMilli
+		hoursNeededMs := needed.BaselineMilli + needed.NeedFromSleepDebtMilli + needed.NeedFromRecentStrainMilli + needed.NeedFromRecentNapMilli
 
 		if hoursNeededMs > 0 {
 			pct := min(math.Round(float64(hoursSleptMs)/float64(hoursNeededMs)*100), 100)

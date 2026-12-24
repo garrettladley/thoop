@@ -38,6 +38,18 @@ func TestTextEnvelopeTruncatesWithHint(t *testing.T) {
 	}
 }
 
+func TestTextEnvelopeAlwaysAdvances(t *testing.T) {
+	t.Parallel()
+
+	items := []map[string]string{{"id": "1"}, {"id": "2"}}
+
+	out := textEnvelope(items, PageInput{MaxTokens: 1}, envelopeOptions{})
+	assertContainsAll(t, out, "id: \"1\"", "<displayed_items>1</displayed_items>", "<next_start_at>1</next_start_at>")
+
+	out = textEnvelope(items, PageInput{StartAt: 1, MaxTokens: 1}, envelopeOptions{})
+	assertContainsAll(t, out, "id: \"2\"", "<is_truncated>false</is_truncated>")
+}
+
 func TestTextEnvelopeUsesStartAt(t *testing.T) {
 	t.Parallel()
 

@@ -34,24 +34,26 @@ type CacheService interface {
 
 // CacheResult wraps a single cached item with metadata about its source.
 type CacheResult[T any] struct {
-	Data      T
-	FromCache bool
+	Data         T
+	FromCache    bool
+	PartialCache bool // the API failed, so cached data may be outdated or incomplete
 }
 
 // DateRangeResult wraps a collection of records with cache metadata.
 type DateRangeResult[T any] struct {
 	Records      []T
 	FromCache    bool
-	PartialCache bool // some from cache, some from API
+	PartialCache bool // the API failed, so cached data may be outdated or incomplete
 }
 
 // HistoricalData bundles multiple data types for chart display.
 type HistoricalData struct {
-	Cycles     []whoop.Cycle
-	Recoveries []whoop.Recovery
-	Sleeps     []whoop.Sleep
-	Workouts   []whoop.Workout
-	FromCache  bool
+	Cycles       []whoop.Cycle
+	Recoveries   []whoop.Recovery
+	Sleeps       []whoop.Sleep
+	Workouts     []whoop.Workout
+	FromCache    bool
+	PartialCache bool // the API failed, so cached data may be outdated or incomplete
 }
 
 // CalendarData bundles recoveries and cycles for calendar display.

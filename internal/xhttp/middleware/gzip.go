@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -71,15 +72,20 @@ func (g *gzipResponseWriter) Write(b []byte) (int, error) {
 		g.decided = true
 		if g.ResponseWriter.Header().Get(xhttp.ContentEncoding) == "" {
 			g.useGzip = true
-			return g.startGzip()
+			if err := g.startGzip(); err != nil {
+				return 0, err
+			}
+			return len(b), nil
 		}
-		return g.flushUncompressed()
+		if err := g.flushUncompressed(); err != nil {
+			return 0, err
+		}
 	}
 
 	return len(b), nil
 }
 
-func (g *gzipResponseWriter) startGzip() (int, error) {
+func (g *gzipResponseWriter) startGzip() error {
 	g.ResponseWriter.Header().Set(xhttp.ContentEncoding, gzipEncoding)
 	g.ResponseWriter.Header().Del(xhttp.ContentLength)
 	g.ResponseWriter.WriteHeader(g.statusCode)
@@ -87,20 +93,18 @@ func (g *gzipResponseWriter) startGzip() (int, error) {
 	g.writer = gzipWriterPool.Get().(*gzip.Writer)
 	g.writer.Reset(g.ResponseWriter)
 
-	n, err := g.writer.Write(g.buf.Bytes())
-	if err != nil {
-		return n, fmt.Errorf("failed to write to gzip writer: %w", err)
+	if _, err := g.writer.Write(g.buf.Bytes()); err != nil {
+		return fmt.Errorf("failed to write to gzip writer: %w", err)
 	}
-	return n, nil
+	return nil
 }
 
-func (g *gzipResponseWriter) flushUncompressed() (int, error) {
+func (g *gzipResponseWriter) flushUncompressed() error {
 	g.ResponseWriter.WriteHeader(g.statusCode)
-	n, err := g.ResponseWriter.Write(g.buf.Bytes())
-	if err != nil {
-		return n, fmt.Errorf("failed to write uncompressed response: %w", err)
+	if _, err := g.ResponseWriter.Write(g.buf.Bytes()); err != nil {
+		return fmt.Errorf("failed to write uncompressed response: %w", err)
 	}
-	return n, nil
+	return nil
 }
 
 func (g *gzipResponseWriter) Close() error {
@@ -127,6 +131,12 @@ func (g *gzipResponseWriter) Close() error {
 }
 
 func (g *gzipResponseWriter) Flush() {
+	// send what is buffered, otherwise the underlying flush would commit a 200
+	// without the handler's status or body
+	if !g.decided {
+		g.decided = true
+		_ = g.flushUncompressed()
+	}
 	if g.useGzip && g.writer != nil {
 		_ = g.writer.Flush()
 	}
@@ -152,14 +162,31 @@ func Gzip(next http.Handler) http.Handler {
 			ResponseWriter: w,
 			statusCode:     http.StatusOK,
 		}
-		defer gw.Close() //nolint:errcheck // best-effort flush on response completion
 
 		next.ServeHTTP(gw, r)
+
+		// not deferred: after a panic, closing would commit the buffered response
+		// and hide the 500 written by Recovery
+		_ = gw.Close()
 	})
 }
 
 func clientAcceptsGzip(r *http.Request) bool {
-	return strings.Contains(r.Header.Get(xhttp.AcceptEncoding), gzipEncoding)
+	for part := range strings.SplitSeq(r.Header.Get(xhttp.AcceptEncoding), ",") {
+		coding, params, _ := strings.Cut(part, ";")
+		if !strings.EqualFold(strings.TrimSpace(coding), gzipEncoding) {
+			continue
+		}
+
+		// a weight of 0 means "not acceptable"
+		weight, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(params)), "q=")
+		if !ok {
+			return true
+		}
+		q, err := strconv.ParseFloat(weight, 64)
+		return err != nil || q > 0
+	}
+	return false
 }
 
 func isExcludedPath(path string) bool {

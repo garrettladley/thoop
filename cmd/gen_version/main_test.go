@@ -4,6 +4,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -422,5 +424,28 @@ func TestGeneratorRun(t *testing.T) {
 				t.Errorf("run() output doesn't contain version %q", tt.wantVersion)
 			}
 		})
+	}
+}
+
+func TestGenerateFileKeepsExistingOnError(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "version_gen.go")
+	if err := os.WriteFile(path, []byte("package thoop\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := generateFile(strings.NewReader(`{".":"invalid"}`), path, false); err == nil {
+		t.Fatal("expected error")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "package thoop\n" {
+		t.Errorf("file = %q, %v", got, err)
+	}
+
+	if _, err := generateFile(strings.NewReader(`{".":"1.2.3"}`), path, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !strings.Contains(string(got), `"1.2.3"`) {
+		t.Errorf("file = %q, %v", got, err)
 	}
 }

@@ -85,6 +85,8 @@ type State struct {
 	CalendarLoading     bool             // true when fetching recovery data
 	CalendarSpinnerStep int              // current spinner animation frame
 
+	CalendarSpinnerTicking bool // true while a spinner tick is in flight
+
 	// loading tracks pending sleep/recovery requests after cycle fetch
 	pendingSleep    bool
 	pendingRecovery bool
@@ -141,7 +143,8 @@ func View(state *State, width, height int) string {
 
 func renderOverview(state State, width, height int) string {
 	var sleepScore, recoveryScore, strainScore *float64
-	if state.DataReady() {
+	// once loading finishes show what there is, even if e.g. the cycle has no recovery
+	if state.DataReady() || (state.CurrentCycle != nil && !state.Loading()) {
 		sleepScore = state.SleepScore
 		recoveryScore = state.RecoveryScore
 		strainScore = state.StrainScore

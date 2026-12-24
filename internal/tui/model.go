@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,13 @@ const (
 
 type splashMinElapsedMsg struct{}
 
+// dateScopedMsg carries the result of a fetch made for the date being viewed
+// when it was issued, so it can be dropped once the user has moved on.
+type dateScopedMsg struct {
+	generation int
+	msg        tea.Msg
+}
+
 type state struct {
 	splash          splash.State
 	onboarding      onboarding.State
@@ -52,6 +60,7 @@ type Model struct {
 	state          state
 	deps           Deps
 	sseOnce        sync.Once
+	dateGeneration int // incremented whenever the selected date changes
 }
 
 func New(deps Deps) Model {
@@ -129,35 +138,57 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case onboarding.TokenRefreshResultMsg:
 		return m.handleTokenRefreshResult(msg)
 
+	case dateScopedMsg:
+		if msg.generation != m.dateGeneration {
+			return m, nil
+		}
+		return m.Update(msg.msg)
+
 	case dashboard.CycleMsg:
 		if msg.Err != nil {
 			return m, nil
 		}
 		if msg.Cycle != nil {
+			if m.state.dashboard.CycleID != msg.Cycle.ID {
+				// a new cycle has begun, don't show the previous one's data under it
+				m.state.dashboard.CurrentSleep = nil
+				m.state.dashboard.CurrentRecovery = nil
+				m.state.dashboard.SleepScore = nil
+				m.state.dashboard.RecoveryScore = nil
+				m.state.dashboard.TodaysWorkouts = nil
+			}
 			m.state.dashboard.CycleID = msg.Cycle.ID
 			m.state.dashboard.CurrentCycle = msg.Cycle
+			m.state.dashboard.StrainScore = nil
 			if msg.Cycle.Score != nil {
 				m.state.dashboard.StrainScore = &msg.Cycle.Score.Strain
 			}
 			m.state.dashboard.SetPending()
 			refDate := m.state.dashboard.EffectiveDate()
 			return m, tea.Batch(
-				dashboard.FetchSleepCmd(m.deps.Ctx, m.deps.CacheService, msg.Cycle.ID),
-				dashboard.FetchRecoveryCmd(m.deps.Ctx, m.deps.CacheService, msg.Cycle.ID),
-				dashboard.FetchWorkoutsForDateCmd(m.deps.Ctx, m.deps.CacheService, msg.Cycle.Start, refDate),
+				m.dateScoped(dashboard.FetchSleepCmd(m.deps.Ctx, m.deps.CacheService, msg.Cycle.ID)),
+				m.dateScoped(dashboard.FetchRecoveryCmd(m.deps.Ctx, m.deps.CacheService, msg.Cycle.ID)),
+				m.dateScoped(dashboard.FetchWorkoutsForDateCmd(m.deps.Ctx, m.deps.CacheService, msg.Cycle.Start, refDate)),
 			)
 		}
 		return m, nil
 
 	case dashboard.WorkoutsMsg:
+		if cycle := m.state.dashboard.CurrentCycle; cycle != nil && !msg.CycleStart.Equal(cycle.Start) {
+			return m, nil // for a cycle that has since been replaced
+		}
 		if msg.Err == nil {
 			m.state.dashboard.TodaysWorkouts = msg.Workouts
 		}
 		return m, nil
 
 	case dashboard.SleepMsg:
+		if msg.Sleep != nil && msg.Sleep.CycleID != m.state.dashboard.CycleID {
+			return m, nil // for a cycle that has since been replaced
+		}
 		if msg.Err == nil && msg.Sleep != nil {
 			m.state.dashboard.CurrentSleep = msg.Sleep
+			m.state.dashboard.SleepScore = nil
 			if msg.Sleep.Score != nil {
 				m.state.dashboard.SleepScore = &msg.Sleep.Score.SleepPerformancePercentage
 			}
@@ -166,8 +197,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.maybeTransitionToDashboard()
 
 	case dashboard.RecoveryMsg:
+		if msg.Recovery != nil && msg.Recovery.CycleID != m.state.dashboard.CycleID {
+			return m, nil // for a cycle that has since been replaced
+		}
 		if msg.Err == nil && msg.Recovery != nil {
 			m.state.dashboard.CurrentRecovery = msg.Recovery
+			m.state.dashboard.RecoveryScore = nil
 			if msg.Recovery.Score != nil {
 				m.state.dashboard.RecoveryScore = &msg.Recovery.Score.RecoveryScore
 			}
@@ -183,10 +218,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				xslog.Source(msg.ErrSource),
 				xslog.Error(msg.Err))
 		} else {
-			m.state.dashboard.Averages = dashboard.ComputeAverages(msg.Recoveries, msg.Cycles, msg.Sleeps)
-			// store full data for calendar coloring (50 days)
-			m.state.dashboard.CalendarRecoveries = msg.Recoveries
-			m.state.dashboard.CalendarCycles = msg.Cycles
+			// store full data for calendar coloring (50 days), keeping any other months already loaded
+			m.state.dashboard.CalendarRecoveries = cache.MergeRecoverySlices(m.state.dashboard.CalendarRecoveries, msg.Recoveries)
+			m.state.dashboard.CalendarCycles = cache.MergeCycleSlices(m.state.dashboard.CalendarCycles, msg.Cycles)
 
 			// filter historical data to only include entries up to the effective date
 			// compare calendar dates (not timestamps) since labels show dates in the data's timezone
@@ -199,6 +233,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					filteredRecoveries = append(filteredRecoveries, r)
 				}
 			}
+			// newest first, so that the truncation below keeps the latest days
+			slices.SortStableFunc(filteredRecoveries, func(a, b whoop.Recovery) int {
+				return b.CreatedAt.Compare(a.CreatedAt)
+			})
 
 			// filter cycles: only include where Start date <= effective date
 			var filteredCycles []whoop.Cycle
@@ -210,12 +248,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			// filter sleeps: only include where CreatedAt date <= effective date
 			// (sleeps use CreatedAt for chart labels, not Start)
+			// naps are never charted, so they must not use up the 7 most recent entries
 			var filteredSleeps []whoop.Sleep
 			for _, s := range msg.Sleeps {
-				if xtime.DateOnOrBefore(s.CreatedAt, effectiveDate) {
+				if !s.Nap && xtime.DateOnOrBefore(s.CreatedAt, effectiveDate) {
 					filteredSleeps = append(filteredSleeps, s)
 				}
 			}
+
+			// 50 days are fetched for the calendar, but averages are over the last 30
+			averagesStart := xtime.StartOfDay(effectiveDate).AddDate(0, 0, -30)
+			m.state.dashboard.Averages = dashboard.ComputeAverages(
+				since(filteredRecoveries, averagesStart, func(r whoop.Recovery) time.Time { return r.CreatedAt }),
+				since(filteredCycles, averagesStart, func(c whoop.Cycle) time.Time { return c.Start }),
+				since(filteredSleeps, averagesStart, func(s whoop.Sleep) time.Time { return s.CreatedAt }),
+			)
 
 			// store last 7 days of filtered data for charts
 			m.state.dashboard.HistoricalRecoveries = xslices.Truncate(filteredRecoveries, 7)
@@ -225,7 +272,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case dashboard.CalendarDataMsg:
-		m.state.dashboard.CalendarLoading = false
+		// a response for a month the user has navigated past doesn't finish loading the current one
+		if sameMonth(msg.Month, m.state.dashboard.CalendarMonth) {
+			m.state.dashboard.CalendarLoading = false
+		}
 		if msg.Err == nil {
 			// merge new data with existing
 			m.state.dashboard.CalendarRecoveries = cache.MergeRecoverySlices(m.state.dashboard.CalendarRecoveries, msg.Recoveries)
@@ -235,16 +285,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case dashboard.CalendarSpinnerTickMsg:
 		// only tick if still loading
-		if m.state.dashboard.CalendarLoading && m.state.dashboard.CalendarMode {
+		if m.state.dashboard.CalendarLoading {
 			m.state.dashboard.CalendarSpinnerStep++
 			return m, dashboard.CalendarSpinnerTickCmd()
 		}
+		m.state.dashboard.CalendarSpinnerTicking = false
 		return m, nil
 
 	case NotificationMsg:
 		if m.page == page.Dashboard {
 			return m, tea.Batch(
-				dashboard.FetchCycleCmd(m.deps.Ctx, m.deps.CacheService),
+				m.dateScoped(dashboard.FetchCycleForDateCmd(m.deps.Ctx, m.deps.CacheService, m.state.dashboard.EffectiveDate())),
 				ListenNotificationsCmd(m.deps.Ctx, m.deps.NotificationChan, m.deps.NotifProcessor, m.deps.SSEClient),
 			)
 		}
@@ -270,6 +321,21 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "q", "ctrl+c":
 		m.deps.Cancel()
 		return m, tea.Quit
+	}
+
+	if m.page == page.Splash {
+		// skip splash on any keypress (only if auth is checked)
+		if m.state.authChecked {
+			if m.state.dashboard.AuthIndicator.Authenticated {
+				m.page = page.Dashboard
+				return m, m.startDashboardServices()
+			}
+			m.page = page.Onboarding
+		}
+		return m, nil
+	}
+
+	switch msg.String() {
 	case "enter":
 		switch m.page {
 		case page.Onboarding:
@@ -337,6 +403,7 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			now := time.Now()
 			effectiveDate := m.state.dashboard.EffectiveDate()
 			m.state.dashboard.CalendarMode = true
+			m.state.dashboard.CalendarLoading = false // any fetch in flight is for a month no longer shown
 			m.state.dashboard.CalendarCursor = effectiveDate
 			m.state.dashboard.CalendarMonth = effectiveDate
 			// ensure we don't have a future date as cursor
@@ -371,17 +438,8 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		if m.page == page.Dashboard && m.state.dashboard.ActiveTab != dashboard.TabOverview {
 			m.state.dashboard.ActiveTab = dashboard.TabOverview
+			m.state.dashboard.ScrollOffset = 0 // reset scroll on tab change
 			return m, nil
-		}
-	default:
-		// skip splash on any keypress (only if auth is checked)
-		if m.page == page.Splash && m.state.authChecked {
-			if m.state.dashboard.AuthIndicator.Authenticated {
-				m.page = page.Dashboard
-				return m, m.startDashboardServices()
-			} else {
-				m.page = page.Onboarding
-			}
 		}
 	}
 	return m, nil
@@ -452,6 +510,11 @@ func (m *Model) handleCalendarKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleSplashTick() (tea.Model, tea.Cmd) {
+	// already left the splash via keypress or loaded data
+	if m.page != page.Splash {
+		return m, nil
+	}
+
 	// only transition if auth status is known
 	if !m.state.authChecked {
 		// auth check still pending, wait a bit more
@@ -489,8 +552,8 @@ func (m *Model) handleAuthStatus(msg onboarding.AuthStatusMsg) (tea.Model, tea.C
 	// start fetching data during splash if authenticated
 	if m.state.dashboard.AuthIndicator.Authenticated {
 		return m, tea.Batch(
-			dashboard.FetchCycleCmd(m.deps.Ctx, m.deps.CacheService),
-			dashboard.FetchHistoricalDataCmd(m.deps.Ctx, m.deps.CacheService),
+			m.dateScoped(dashboard.FetchCycleCmd(m.deps.Ctx, m.deps.CacheService)),
+			m.dateScoped(dashboard.FetchHistoricalDataCmd(m.deps.Ctx, m.deps.CacheService)),
 		)
 	}
 
@@ -511,9 +574,11 @@ func (m *Model) handleAuthFlowResult(msg onboarding.AuthFlowResultMsg) (tea.Mode
 
 	m.state.dashboard.AuthIndicator.Authenticated = true
 	m.page = page.Dashboard
+	// a date may still be selected if this is a re-authentication
+	refDate := m.state.dashboard.EffectiveDate()
 	return m, tea.Batch(
-		dashboard.FetchCycleCmd(m.deps.Ctx, m.deps.CacheService),
-		dashboard.FetchHistoricalDataCmd(m.deps.Ctx, m.deps.CacheService),
+		m.dateScoped(dashboard.FetchCycleForDateCmd(m.deps.Ctx, m.deps.CacheService, refDate)),
+		m.dateScoped(dashboard.FetchHistoricalDataForDateCmd(m.deps.Ctx, m.deps.CacheService, refDate)),
 		m.startDashboardServices(),
 	)
 }
@@ -554,10 +619,20 @@ func (m *Model) startDashboardServices() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// dateScoped wraps cmd so that its message is ignored if the selected date
+// changes before it arrives. cmd must not return a batch.
+func (m *Model) dateScoped(cmd tea.Cmd) tea.Cmd {
+	generation := m.dateGeneration
+	return func() tea.Msg {
+		return dateScopedMsg{generation: generation, msg: cmd()}
+	}
+}
+
 func (m *Model) handleDateChange(date *time.Time) tea.Cmd {
 	// clear chart cache when navigating dates
 	chart.ClearCache()
 
+	m.dateGeneration++
 	m.state.dashboard.SelectedDate = date
 	m.state.dashboard.SetPending()
 
@@ -569,15 +644,14 @@ func (m *Model) handleDateChange(date *time.Time) tea.Cmd {
 	m.state.dashboard.StrainScore = nil
 	m.state.dashboard.TodaysWorkouts = nil
 	m.state.dashboard.Averages = nil
-	m.state.dashboard.CalendarRecoveries = nil
 	m.state.dashboard.HistoricalRecoveries = nil
 	m.state.dashboard.HistoricalCycles = nil
 	m.state.dashboard.HistoricalSleeps = nil
 
 	refDate := m.state.dashboard.EffectiveDate()
 	return tea.Batch(
-		dashboard.FetchCycleForDateCmd(m.deps.Ctx, m.deps.CacheService, refDate),
-		dashboard.FetchHistoricalDataForDateCmd(m.deps.Ctx, m.deps.CacheService, refDate),
+		m.dateScoped(dashboard.FetchCycleForDateCmd(m.deps.Ctx, m.deps.CacheService, refDate)),
+		m.dateScoped(dashboard.FetchHistoricalDataForDateCmd(m.deps.Ctx, m.deps.CacheService, refDate)),
 	)
 }
 
@@ -645,7 +719,7 @@ func (m *Model) View() tea.View {
 					cal = cal.PrevMonth()
 				}
 			}
-			recoveryData := calendar.BuildRecoveryData(m.state.dashboard.CalendarRecoveries, m.state.dashboard.CalendarCycles)
+			recoveryData := calendar.BuildRecoveryData(m.state.dashboard.CalendarRecoveries, m.state.dashboard.CalendarCycles, m.state.dashboard.CalendarCursor.Location())
 			cal = cal.WithRecoveryData(recoveryData).
 				WithLoading(m.state.dashboard.CalendarLoading).
 				WithSpinnerStep(m.state.dashboard.CalendarSpinnerStep)
@@ -688,33 +762,12 @@ func (m *Model) overlayStrings(base, overlay string) string {
 			overlayLine = overlayLines[i]
 		}
 
-		var (
-			baseRunes    = []rune(baseLine)
-			overlayRunes = []rune(overlayLine)
-		)
-
-		maxLen := max(len(overlayRunes), len(baseRunes))
-
-		merged := make([]rune, maxLen)
-		for j := range maxLen {
-			var (
-				baseChar    = ' '
-				overlayChar = ' '
-			)
-			if j < len(baseRunes) {
-				baseChar = baseRunes[j]
-			}
-			if j < len(overlayRunes) {
-				overlayChar = overlayRunes[j]
-			}
-
-			if overlayChar != ' ' {
-				merged[j] = overlayChar
-			} else {
-				merged[j] = baseChar
-			}
+		// lines carry ANSI escapes, so they can only be replaced whole
+		if strings.TrimSpace(overlayLine) != "" {
+			result[i] = overlayLine
+		} else {
+			result[i] = baseLine
 		}
-		result[i] = string(merged)
 	}
 
 	return strings.Join(result, "\n")
@@ -732,16 +785,32 @@ func (m *Model) updateCalendarPosition(cal calendar.Calendar) tea.Cmd {
 	m.state.dashboard.CalendarCursor = newCursor
 	m.state.dashboard.CalendarMonth = newMonth
 
-	monthChanged := newMonth.Month() != oldMonth.Month() || newMonth.Year() != oldMonth.Year()
-
-	if monthChanged {
+	if !sameMonth(newMonth, oldMonth) {
 		m.state.dashboard.CalendarLoading = true
 		m.state.dashboard.CalendarSpinnerStep = 0
-		return tea.Batch(
-			dashboard.FetchCalendarDataCmd(m.deps.Ctx, m.deps.CacheService, newMonth),
-			dashboard.CalendarSpinnerTickCmd(),
-		)
+		fetch := dashboard.FetchCalendarDataCmd(m.deps.Ctx, m.deps.CacheService, newMonth)
+		if m.state.dashboard.CalendarSpinnerTicking {
+			// a second tick loop would speed up the spinner
+			return fetch
+		}
+		m.state.dashboard.CalendarSpinnerTicking = true
+		return tea.Batch(fetch, dashboard.CalendarSpinnerTickCmd())
 	}
 
 	return nil
+}
+
+func sameMonth(a, b time.Time) bool {
+	return a.Year() == b.Year() && a.Month() == b.Month()
+}
+
+// since returns the items whose date is at or after start.
+func since[T any](items []T, start time.Time, date func(T) time.Time) []T {
+	var result []T
+	for _, item := range items {
+		if !date(item).Before(start) {
+			result = append(result, item)
+		}
+	}
+	return result
 }

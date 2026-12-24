@@ -10,6 +10,15 @@ import (
 	"time"
 )
 
+const deleteAllCycles = `-- name: DeleteAllCycles :exec
+DELETE FROM cycles
+`
+
+func (q *Queries) DeleteAllCycles(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteAllCycles)
+	return err
+}
+
 const deleteCycle = `-- name: DeleteCycle :exec
 DELETE FROM cycles WHERE id = ?
 `
@@ -43,17 +52,18 @@ func (q *Queries) GetCycle(ctx context.Context, id int64) (Cycle, error) {
 
 const getCycleByDate = `-- name: GetCycleByDate :one
 SELECT id, user_id, created_at, updated_at, start, "end", timezone_offset, score_state, score_json, fetched_at FROM cycles
-WHERE start >= ?1 AND start < ?2
+WHERE start < ?1
+  AND (end >= ?2 OR (end IS NULL AND fetched_at >= ?2))
 ORDER BY start DESC LIMIT 1
 `
 
 type GetCycleByDateParams struct {
-	DayStart time.Time `json:"day_start"`
-	DayEnd   time.Time `json:"day_end"`
+	DayEnd   time.Time  `json:"day_end"`
+	DayStart *time.Time `json:"day_start"`
 }
 
 func (q *Queries) GetCycleByDate(ctx context.Context, arg GetCycleByDateParams) (Cycle, error) {
-	row := q.db.QueryRowContext(ctx, getCycleByDate, arg.DayStart, arg.DayEnd)
+	row := q.db.QueryRowContext(ctx, getCycleByDate, arg.DayEnd, arg.DayStart)
 	var i Cycle
 	err := row.Scan(
 		&i.ID,
@@ -72,19 +82,20 @@ func (q *Queries) GetCycleByDate(ctx context.Context, arg GetCycleByDateParams) 
 
 const getCyclesByDateRange = `-- name: GetCyclesByDateRange :many
 SELECT id, user_id, created_at, updated_at, start, "end", timezone_offset, score_state, score_json, fetched_at FROM cycles
-WHERE start >= ?1 AND start <= ?2
+WHERE start < ?1
+  AND (end >= ?2 OR (end IS NULL AND fetched_at >= ?2))
 ORDER BY start DESC
 LIMIT ?3
 `
 
 type GetCyclesByDateRangeParams struct {
-	RangeStart time.Time `json:"range_start"`
-	RangeEnd   time.Time `json:"range_end"`
-	Limit      int64     `json:"limit"`
+	RangeEnd   time.Time  `json:"range_end"`
+	RangeStart *time.Time `json:"range_start"`
+	Limit      int64      `json:"limit"`
 }
 
 func (q *Queries) GetCyclesByDateRange(ctx context.Context, arg GetCyclesByDateRangeParams) ([]Cycle, error) {
-	rows, err := q.db.QueryContext(ctx, getCyclesByDateRange, arg.RangeStart, arg.RangeEnd, arg.Limit)
+	rows, err := q.db.QueryContext(ctx, getCyclesByDateRange, arg.RangeEnd, arg.RangeStart, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -119,22 +130,23 @@ func (q *Queries) GetCyclesByDateRange(ctx context.Context, arg GetCyclesByDateR
 
 const getCyclesByDateRangeCursor = `-- name: GetCyclesByDateRangeCursor :many
 SELECT id, user_id, created_at, updated_at, start, "end", timezone_offset, score_state, score_json, fetched_at FROM cycles
-WHERE start >= ?1 AND start <= ?2 AND start < ?3
+WHERE start < ?1
+  AND (end >= ?2 OR (end IS NULL AND fetched_at >= ?2)) AND start < ?3
 ORDER BY start DESC
 LIMIT ?4
 `
 
 type GetCyclesByDateRangeCursorParams struct {
-	RangeStart time.Time `json:"range_start"`
-	RangeEnd   time.Time `json:"range_end"`
-	Cursor     time.Time `json:"cursor"`
-	Limit      int64     `json:"limit"`
+	RangeEnd   time.Time  `json:"range_end"`
+	RangeStart *time.Time `json:"range_start"`
+	Cursor     time.Time  `json:"cursor"`
+	Limit      int64      `json:"limit"`
 }
 
 func (q *Queries) GetCyclesByDateRangeCursor(ctx context.Context, arg GetCyclesByDateRangeCursorParams) ([]Cycle, error) {
 	rows, err := q.db.QueryContext(ctx, getCyclesByDateRangeCursor,
-		arg.RangeStart,
 		arg.RangeEnd,
+		arg.RangeStart,
 		arg.Cursor,
 		arg.Limit,
 	)

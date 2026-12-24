@@ -48,9 +48,9 @@ func formatWithCommas(n int64) string {
 
 // FormatDurationFromHours formats hours as "H:MM".
 func FormatDurationFromHours(hours float64) string {
-	h := int(hours)
-	m := int((hours - float64(h)) * 60)
-	return fmt.Sprintf("%d:%02d", h, m)
+	// recover whole milliseconds first: truncating the fractional hours directly
+	// drops a minute for values like 7.1h, where 0.1*60 is just below 6
+	return formatDurationFromMs(int(math.Round(hours * 60 * 60 * 1000)))
 }
 
 // FormatFloat1 formats a value with one decimal place.

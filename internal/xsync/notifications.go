@@ -63,6 +63,8 @@ func (p *NotificationProcessor) Process(ctx context.Context, n storage.Notificat
 		return result
 	}
 
+	p.refreshCurrentCycle(ctx)
+
 	result.Success = true
 	p.logger.InfoContext(ctx, "processed notification",
 		xslog.EntityType(string(n.EntityType)),
@@ -70,6 +72,19 @@ func (p *NotificationProcessor) Process(ctx context.Context, n storage.Notificat
 		xslog.EntityID(n.EntityID),
 	)
 	return result
+}
+
+// refreshCurrentCycle caches the latest cycle. Cycles have no notifications of their own,
+// but a sleep can begin a new one and activities change its strain. It is best effort, as
+// the cache refreshes a current cycle by itself after a while.
+func (p *NotificationProcessor) refreshCurrentCycle(ctx context.Context) {
+	cycles, err := p.client.Cycle.List(ctx, &whoop.ListParams{Limit: 1})
+	if err == nil {
+		err = p.repo.Cycles.UpsertBatch(ctx, cycles.Records)
+	}
+	if err != nil {
+		p.logger.WarnContext(ctx, "failed to refresh current cycle", xslog.Error(err))
+	}
 }
 
 func (p *NotificationProcessor) handleUpdate(ctx context.Context, n storage.Notification) error {
@@ -98,14 +113,9 @@ func (p *NotificationProcessor) handleDelete(ctx context.Context, n storage.Noti
 		}
 		return nil
 	case storage.EntityTypeRecovery:
-		sleep, err := p.repo.Sleeps.Get(ctx, n.EntityID)
-		if err != nil {
-			return fmt.Errorf("failed to get sleep: %w", err)
-		}
-		if sleep != nil {
-			if err := p.repo.Recoveries.Delete(ctx, sleep.CycleID); err != nil {
-				return fmt.Errorf("failed to delete recovery: %w", err)
-			}
+		// the sleep itself may already be gone, so match on the recovery's own sleep ID
+		if err := p.repo.Recoveries.DeleteBySleepID(ctx, n.EntityID); err != nil {
+			return fmt.Errorf("failed to delete recovery: %w", err)
 		}
 		return nil
 	default:

@@ -6,8 +6,7 @@ import (
 )
 
 func Chain(h http.Handler, middleware ...func(http.Handler) http.Handler) http.Handler {
-	slices.Reverse(middleware)
-	for _, m := range middleware {
+	for _, m := range slices.Backward(middleware) {
 		h = m(h)
 	}
 	return h

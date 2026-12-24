@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/garrettladley/thoop/internal/xhttp"
@@ -44,9 +45,9 @@ func New(tokenSource oauth2.TokenSource, opts ...Option) *Client {
 		base:         xhttp.NewTransport(),
 		tokenSource:  cfg.tokenSource,
 		sessionID:    cfg.sessionID,
-		apiKey:       cfg.apiKey,
 		isUsingProxy: cfg.isUsingProxy,
 	}
+	transport.apiKey.Store(&cfg.apiKey)
 
 	retryTransport := xhttp.NewRetryTransport(transport, xhttp.DefaultRetryConfig())
 
@@ -139,7 +140,7 @@ type whoopTransport struct {
 	base         http.RoundTripper
 	tokenSource  oauth2.TokenSource
 	sessionID    string
-	apiKey       string
+	apiKey       atomic.Pointer[string] // replaced by SetAPIKey while requests are in flight
 	isUsingProxy bool
 }
 
@@ -159,8 +160,8 @@ func (t *whoopTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if t.sessionID != "" {
 			xhttp.SetRequestHeaderSessionID(req, t.sessionID)
 		}
-		if t.apiKey != "" {
-			xhttp.SetRequestHeaderAPIKey(req, t.apiKey)
+		if apiKey := t.apiKey.Load(); apiKey != nil && *apiKey != "" {
+			xhttp.SetRequestHeaderAPIKey(req, *apiKey)
 		}
 	}
 
@@ -172,5 +173,5 @@ func (t *whoopTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (c *Client) SetAPIKey(apiKey string) {
-	c.transport.apiKey = apiKey
+	c.transport.apiKey.Store(&apiKey)
 }

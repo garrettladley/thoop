@@ -20,13 +20,15 @@ SELECT * FROM cycles ORDER BY start DESC LIMIT ?;
 
 -- name: GetCyclesByDateRange :many
 SELECT * FROM cycles
-WHERE start >= sqlc.arg(range_start) AND start <= sqlc.arg(range_end)
+WHERE start < sqlc.arg(range_end)
+  AND (end >= sqlc.arg(range_start) OR (end IS NULL AND fetched_at >= sqlc.arg(range_start)))
 ORDER BY start DESC
 LIMIT sqlc.arg(limit);
 
 -- name: GetCyclesByDateRangeCursor :many
 SELECT * FROM cycles
-WHERE start >= sqlc.arg(range_start) AND start <= sqlc.arg(range_end) AND start < sqlc.arg(cursor)
+WHERE start < sqlc.arg(range_end)
+  AND (end >= sqlc.arg(range_start) OR (end IS NULL AND fetched_at >= sqlc.arg(range_start))) AND start < sqlc.arg(cursor)
 ORDER BY start DESC
 LIMIT sqlc.arg(limit);
 
@@ -35,8 +37,12 @@ SELECT * FROM cycles WHERE score_state = 'PENDING_SCORE' ORDER BY start DESC;
 
 -- name: GetCycleByDate :one
 SELECT * FROM cycles
-WHERE start >= sqlc.arg(day_start) AND start < sqlc.arg(day_end)
+WHERE start < sqlc.arg(day_end)
+  AND (end >= sqlc.arg(day_start) OR (end IS NULL AND fetched_at >= sqlc.arg(day_start)))
 ORDER BY start DESC LIMIT 1;
 
 -- name: DeleteCycle :exec
 DELETE FROM cycles WHERE id = ?;
+
+-- name: DeleteAllCycles :exec
+DELETE FROM cycles;

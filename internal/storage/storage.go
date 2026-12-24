@@ -21,6 +21,7 @@ type RateLimiter interface {
 type StateEntry struct {
 	LocalPort     string    `json:"local_port"`
 	ClientVersion string    `json:"client_version"`
+	ClientState   string    `json:"client_state,omitempty"` // empty for clients that predate it
 	CreatedAt     time.Time `json:"created_at"`
 }
 

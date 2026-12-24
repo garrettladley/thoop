@@ -10,7 +10,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const driverName = "sqlite"
+const (
+	driverName = "sqlite"
+
+	// The driver fails immediately with SQLITE_BUSY by default. The pool uses several
+	// connections and the TUI and MCP server share one file, so writers must wait.
+	dsnParams = "?_pragma=busy_timeout(5000)"
+)
 
 type Config struct {
 	Path string
@@ -33,7 +39,7 @@ type db struct {
 var _ DB = (*db)(nil)
 
 func New(ctx context.Context, cfg Config) (DB, error) {
-	conn, err := sql.Open(driverName, cfg.Path)
+	conn, err := sql.Open(driverName, cfg.Path+dsnParams)
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)
 	}
